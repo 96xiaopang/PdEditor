@@ -1,5 +1,6 @@
-# 四平台构建：macOS（arm64 / x64）、Windows x64、Linux x64。
-# 产物以 zip / tar.gz 上传为 Artifact（保留 14 天），每个平台附一次非阻塞的启动冒烟。
+# 六平台构建：macOS（arm64 / x64）、Windows（x64 / arm64）、Linux（x64 / arm64）。
+# 产物以 zip / tar.gz 上传为 Artifact（保留 14 天），每个平台附一次非阻塞的启动冒烟
+# （Windows arm64 无法在 x64 runner 上运行，只验证构建）。
 name: build
 
 on:
@@ -88,7 +89,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent PdEditor.app "${{ matrix.artifact }}.zip"
 
       # 冒烟：启动 10 秒后进程仍在即视为通过；失败不影响产物上传。
-      # arm64 包直接跑；Intel 包优先尝试 Rosetta（跑不起来只记录，不阻塞）。
+      # arm64 包直接跑；Intel 包在 Rosetta 下跑（跑不起来只记录，不阻塞）。
       - name: Smoke test (arm64 binary)
         if: matrix.target == 'aarch64-apple-darwin'
         continue-on-error: true
@@ -148,16 +149,29 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows x64
-    runs-on: windows-2025
-    timeout-minutes: 60
+    name: Windows (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            artifact: PdEditor-windows-x64
+            smoke: true
+          # x64 runner 交叉出 arm64 包（VS 自带 ARM64 交叉工具）；无模拟，不冒烟。
+          - target: aarch64-pc-windows-msvc
+            runner: windows-2025
+            artifact: PdEditor-windows-arm64
+            smoke: false
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
       - name: Check rustc >= 1.100
         shell: pwsh
@@ -173,16 +187,17 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-pc-windows-msvc
+          key: ${{ matrix.target }}
 
       - name: Build (release)
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # 确认二进制只依赖 Windows 自带 DLL（无需要另行安装的运行库）。
+      # 确认 x64 二进制只依赖 Windows 自带 DLL（无需要另行安装的运行库）。
       - name: List DLL dependencies
+        if: matrix.smoke
         shell: pwsh
         run: |
-          $exe = "target\x86_64-pc-windows-msvc\release\pd-editor.exe"
+          $exe = "target\${{ matrix.target }}\release\pd-editor.exe"
           if (Get-Command dumpbin -ErrorAction SilentlyContinue) {
             dumpbin /dependents $exe
           } elseif (Get-Command llvm-objdump -ErrorAction SilentlyContinue) {
@@ -193,13 +208,14 @@ jobs:
 
       # 冒烟：启动 10 秒后进程仍在即视为通过；失败不影响产物上传。
       - name: Smoke test
+        if: matrix.smoke
         continue-on-error: true
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\pd-editor-smoke"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $errlog = "$dir\stderr.log"
-          $p = Start-Process -FilePath "target\x86_64-pc-windows-msvc\release\pd-editor.exe" -PassThru -RedirectStandardError $errlog
+          $p = Start-Process -FilePath "target\${{ matrix.target }}\release\pd-editor.exe" -PassThru -RedirectStandardError $errlog
           Start-Sleep -Seconds 10
           if ($p.HasExited) {
             Write-Warning "smoke: process exited with code $($p.ExitCode)"
@@ -214,7 +230,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: PdEditor-windows-x64-smoke-stderr
+          name: ${{ matrix.artifact }}-smoke-stderr
           path: ${{ runner.temp }}/pd-editor-smoke/stderr.log
           if-no-files-found: ignore
           retention-days: 14
@@ -222,20 +238,30 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          Copy-Item "target\x86_64-pc-windows-msvc\release\pd-editor.exe" .
-          Compress-Archive -Path pd-editor.exe -DestinationPath PdEditor-windows-x64.zip
+          Copy-Item "target\${{ matrix.target }}\release\pd-editor.exe" .
+          Compress-Archive -Path pd-editor.exe -DestinationPath ${{ matrix.artifact }}.zip
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PdEditor-windows-x64
-          path: PdEditor-windows-x64.zip
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
           retention-days: 14
 
   linux:
-    name: Linux x64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    name: Linux (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            artifact: PdEditor-linux-x64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            artifact: PdEditor-linux-arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -250,7 +276,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: ${{ matrix.target }}
 
       - name: Check rustc >= 1.100
         run: |
@@ -267,16 +293,16 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-unknown-linux-gnu
+          key: ${{ matrix.target }}
 
       - name: Build (release)
-        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Assemble tar.gz
         run: |
           set -euo pipefail
           mkdir -p pkg
-          cp target/x86_64-unknown-linux-gnu/release/pd-editor pkg/pd-editor
+          cp target/${{ matrix.target }}/release/pd-editor pkg/pd-editor
           cat > pkg/PdEditor.desktop <<DESKTOP
           [Desktop Entry]
           Type=Application
@@ -289,7 +315,7 @@ jobs:
           Categories=Development;TextEditor;Utility;
           MimeType=text/markdown;text/x-markdown;
           DESKTOP
-          tar -czf PdEditor-linux-x64.tar.gz -C pkg .
+          tar -czf ${{ matrix.artifact }}.tar.gz -C pkg .
 
       # 冒烟：xvfb + 软件 Vulkan（lavapipe）起真窗口；失败不影响产物上传。
       - name: Smoke test
@@ -298,7 +324,7 @@ jobs:
         run: |
           set -uo pipefail
           rm -rf /tmp/pd-editor-smoke-settings
-          bin="target/x86_64-unknown-linux-gnu/release/pd-editor"
+          bin="target/${{ matrix.target }}/release/pd-editor"
           xvfb-run -a env PD_EDITOR_SETTINGS_DIR=/tmp/pd-editor-smoke-settings "$bin" \
             > /tmp/pd-editor-smoke.out 2> /tmp/pd-editor-smoke.err &
           pid=$!
@@ -317,7 +343,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: PdEditor-linux-x64-smoke-stderr
+          name: ${{ matrix.artifact }}-smoke-stderr
           path: /tmp/pd-editor-smoke.err
           if-no-files-found: ignore
           retention-days: 14
@@ -325,6 +351,6 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PdEditor-linux-x64
-          path: PdEditor-linux-x64.tar.gz
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.tar.gz
           retention-days: 14

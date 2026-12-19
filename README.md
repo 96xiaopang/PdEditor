@@ -1,6 +1,6 @@
 # PdEditor
 
-一个用 Rust + [gpui-kit](https://crates.io/crates/gpui-kit)（GPUI 之上的界面组件库）从零绘制的 Markdown 所见即所得编辑器，macOS 原生应用：代码编辑器式的分栏布局（活动栏、侧边栏、标签页、编辑区、状态栏），所见即所得的写作体验，菜单与快捷键符合常见 Markdown 编辑器的使用习惯。
+一个用 Rust + [gpui-kit](https://crates.io/crates/gpui-kit)（GPUI 之上的界面组件库）从零绘制的 Markdown 所见即所得编辑器：代码编辑器式的分栏布局（活动栏、侧边栏、标签页、编辑区、状态栏），所见即所得的写作体验，菜单与快捷键符合常见 Markdown 编辑器的使用习惯。macOS 上完整开发与测试；Windows / Linux 已能构建并启动（实验性，见「环境要求与运行」与「已知限制」）。
 
 **亮点**
 
@@ -50,7 +50,7 @@
 
 ### 文件与工作区
 
-- **资源管理器**：目录懒加载 + 虚拟列表；文件监听在外部变更后刷新，未修改的已打开文档静默重载（有修改只提示、不覆盖）；行内新建/重命名（`F2`）、右键菜单（Finder 中显示、用默认应用打开、复制路径、移到废纸篓 `⌘⌫` 等）。
+- **资源管理器**：目录懒加载 + 虚拟列表；文件监听在外部变更后刷新，未修改的已打开文档静默重载（有修改只提示、不覆盖）；行内新建/重命名（`F2`）、右键菜单（在文件管理器中显示、用默认应用打开、复制路径、移到废纸篓 `⌘⌫` 等）。
 - **标签页**：下划线式标签、未保存圆点、`⇧⌘[`/`⇧⌘]` 循环切换、右键关闭其他/右侧标签；溢出时等比压缩再横向滚动。
 - **多窗口**：`⇧⌘N` 新建（继承当前文件夹）、`⇧⌘W` 关闭窗口；原生菜单栏跟随焦点窗口；"窗口"菜单列出全部窗口。
 - **会话恢复与崩溃快照**：正常退出记录全部窗口的标签与布局，下次启动恢复；异常退出时依靠每 20 秒一次的未保存内容快照弹出恢复对话框。快照 7 天后自动清理。
@@ -73,8 +73,11 @@
 
 ## 环境要求与运行
 
-- macOS（在 Apple Silicon 上开发与测试；GPUI 目前主要面向 macOS）。
+- macOS：完整开发与测试（Apple Silicon 上开发，Intel 包经 Rosetta 启动验证）。
+- Windows x64 / Linux x64：实验性——已完成构建与启动冒烟验证（GitHub Actions，含窗口启动），日常使用未在真机长期验证；Windows arm64 / Linux arm64 仅完成构建验证。
 - Rust 1.100 或更高（edition 2024；开发环境为 rustc 1.100.1）。
+
+Linux 构建需要的系统库见 `.github/workflows/build.yml`（fontconfig / freetype / wayland / xkbcommon / ALSA 等）；运行时依赖 fontconfig、Vulkan 驱动（或 mesa 软件渲染）、文件对话框依赖 xdg-desktop-portal。Windows 产物为单个 `pd-editor.exe`，只依赖系统自带 DLL。
 
 ```sh
 cargo run                              # 开发运行
@@ -85,7 +88,7 @@ cargo test                             # 单元测试与回归测试
 
 首次构建需要编译 GPUI 及其依赖，约 2~3 分钟。`Cargo.toml` 里的 `[profile.dev]` 已为自身代码与 GPUI 依赖分别调整优化等级，避免 debug 构建界面卡顿。
 
-**pandoc（可选）**：pandoc 导出、导入与自定义导出命令需要系统安装 pandoc（`brew install pandoc`）。未安装时菜单仍可点击，会弹说明对话框；程序按 `PD_EDITOR_PANDOC` 环境变量 → `PATH` → Homebrew 常见位置 → 登录 shell `PATH` 的顺序探测。
+**pandoc（可选）**：pandoc 导出、导入与自定义导出命令需要系统安装 pandoc（macOS `brew install pandoc`，Windows / Linux 从官网或包管理器安装）。未安装时菜单仍可点击，会弹说明对话框；程序按 `PD_EDITOR_PANDOC` 环境变量 → `PATH` → 各平台常见安装位置（macOS Homebrew、Windows `%PROGRAMFILES%` 与 `%LOCALAPPDATA%` 下的 `Pandoc\`、Linux `/usr/local/bin` 与 `~/.local/bin` 等）→ 登录 shell `PATH`（仅类 Unix）的顺序探测。
 
 ## 快捷键
 
@@ -130,11 +133,11 @@ macOS 下使用 `⌘`；与 `src/main.rs::bind_keys` 一致（非 macOS 平台�
 | `Tab` / `⇧Tab` | 列表缩进；表格下一格/上一格 | 列表项 / 表格格 |
 | `F2` / `⌘⌫` / `Enter` | 重命名 / 删除（废纸篓）/ 打开 | 资源管理器 |
 
-部分菜单项（如 导出 HTML、在 Finder 中显示、选中段落等）没有默认快捷键，从菜单触发。
+部分菜单项（如 导出 HTML、在文件管理器中显示、选中段落等）没有默认快捷键，从菜单触发。
 
 ## 设置
 
-设置持久化到 `~/Library/Application Support/PdEditor/settings.json`（可用环境变量 `PD_EDITOR_SETTINGS_DIR` 重定向）。文件损坏时自动改名为 `settings.json.bak` 再回退默认值。同一目录还存放会话文件 `session.json`、崩溃快照目录 `snapshots/` 与导入媒体临时目录 `import-media/`。
+设置持久化到系统数据目录下的 `PdEditor/settings.json`（macOS 为 `~/Library/Application Support/PdEditor/`，Windows 为 `%APPDATA%\PdEditor\`，Linux 为 `~/.local/share/PdEditor/`；可用环境变量 `PD_EDITOR_SETTINGS_DIR` 重定向）。文件损坏时自动改名为 `settings.json.bak` 再回退默认值。同一目录还存放会话文件 `session.json`、崩溃快照目录 `snapshots/` 与导入媒体临时目录 `import-media/`。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -160,7 +163,7 @@ macOS 下使用 `⌘`；与 `src/main.rs::bind_keys` 一致（非 macOS 平台�
 - 行内样式操作在字面标记字符上按转义写出；"以标点结尾的强调后接文字"受 CommonMark 分词规则限制，可能按字面渲染标记。
 - 跨文件搜索按行扫描：跨行正则不会命中；打字机模式的行定位按逻辑行近似。
 - 会话恢复不包含滚动位置与所见即所得模式下的光标位置；工作区根目录不在会话里，重启后需重新打开文件夹（标签里的文档会从磁盘路径恢复）。
-- 导出 PDF/图片/打印依赖 macOS 的 WebKit 与打印框架；其他平台公式按源码显示（MathJax 转换依赖离屏 WebView）。
+- 平台差异：导出 PDF / 图片、打印与公式渲染（MathJax + WebKit）目前仅在 macOS 上提供，Windows / Linux 上对应菜单项置灰，公式块按源码显示；Windows / Linux 的标题栏为自绘窗口按钮（最小化 / 最大化还原 / 关闭），菜单显示在标题栏内（macOS 为系统菜单栏与红绿灯）。
 - pandoc 导入导出依赖系统安装的 pandoc；未命名文档（无目录）导出时相对路径的本地图片无法解析。
 - 同一文档被两个窗口同时打开时，崩溃快照按路径去重，两窗口的未保存内容后写者胜出。
 - ⌘P 打印面板的"取消"与个别失败在系统 API 上无法区分，一律按取消处理。
