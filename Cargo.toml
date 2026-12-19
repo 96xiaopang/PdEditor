@@ -68,6 +68,10 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "WebDocument",
 ] }
 
+# Windows exe 的图标与版本资源（build.rs 用）；仅 Windows 目标参与编译，macOS / Linux 构建不受影响。
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
+
 # 自身代码开 opt-level = 1：快照的 RGBA→BGRA 逐像素转换在 0 优化下要近 200ms；
 # 依赖（GPUI 等）在 debug 下未优化时布局/文本/渲染都很慢，给到 3。
 [profile.dev]

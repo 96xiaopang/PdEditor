@@ -98,3 +98,19 @@ cargo test
   - 项目自身的 README（"## 已知限制" 之前的正文）也作为语料参与往返回归；
   - 每条语料跑：解析 roundtrip、逐位置插入/删除模糊、块级操作、行内样式操作、查找替换、表格行列操作等不变量断言。规范示例中极端转义/自动链接等结构的样式操作边界以"可见文字不丢字"为准（源码精确还原在这些结构上没有稳定语义，详见该模块注释）。
 - 系统交互路径（原生菜单点击、打开/保存面板、拖放、红绿灯关窗）不在 `cargo test` 覆盖范围内，用 gpui-kit driver 自动化或人工验证。
+
+## CI 与发布
+
+构建流水线在 `.github/workflows/build.yml`（push 到 `main`、PR 与手动触发 `workflow_dispatch` 均会运行；推 `v*` tag 会额外触发发布汇总）：
+
+| Job | Runner | 产物 | 说明 |
+| --- | --- | --- | --- |
+| `macos` ×2 | `macos-latest` | `PdEditor-macOS-arm64.zip` / `-x64.zip` | `.app` 打包（Info.plist + 由 `assets/icon/icon.png` 生成 icns），冒烟为启动 10 秒存活的非阻塞检查；Intel 包经 Rosetta 运行 |
+| `windows` ×3 | `windows-2025` / `windows-11-arm` | `PdEditor-windows-{x64,x86,arm64}.zip` | x86 在 x64 runner 上交叉构建并经 WoW64 冒烟；arm64 用原生 ARM64 runner 构建并冒烟；每个包都校验 exe 内嵌的图标与版本资源（`build.rs` + winresource） |
+| `linux` ×2 | `ubuntu-24.04` / `ubuntu-24.04-arm` | `PdEditor-linux-{x64,arm64}.tar.gz` | tar.gz 含二进制、`PdEditor.desktop`、hicolor 图标与 `INSTALL.md`；冒烟为 xvfb + mesa 软件 Vulkan（lavapipe）起真窗口 |
+| `linux-x86` | `ubuntu-24.04` + `debian:bookworm` 容器 | `PdEditor-linux-x86.tar.gz` | 实验性（`continue-on-error`），见下文 |
+| `release` | `ubuntu-latest` | — | 仅 tag 推送时运行，见下文 |
+
+**Linux 32 位（i686）为什么在 Debian 容器里构建**：Ubuntu 24.04 的 i386 架构只保留少量运行时库，没有 `-dev` 开发包，apt 路线走不通；Debian 对 i386 的库覆盖完整。因此该 job 在 `debian:bookworm` 容器里 `dpkg --add-architecture i386` 后安装交叉工具链（`gcc-i686-linux-gnu`）与全部链接依赖的 `:i386` 版本，再以 `i686-unknown-linux-gnu` 目标交叉构建（`CC` / 链接器 / `PKG_CONFIG_*` 按 target 环境变量指定）。启动冒烟尝试用 i386 的 mesa `lavapipe`（`VK_ICD_FILENAMES` 指向 i386 ICD）+ xvfb，跑不起来时该 job 仍以"仅构建"成立（非阻塞）。
+
+**发布（草稿流程）**：推 `v*` tag 后，`release` job（唯一持有 `contents: write` 的 job）下载本次运行的全部产物，在**草稿（draft）release** 上按平台上传并自动生成说明（各平台文件名、验证程度、未签名提示、平台差异）；某平台构建失败时其余平台的包照常上传，正文里注明缺失。其余 job 一律 `contents: read`，不使用任何密钥。草稿由维护者在 GitHub 上检查后手动点发布——CI 永远不会自动把 release 发布出去。复打同一个 tag 时，`gh release create` 已存在则改走 `gh release upload --clobber`。

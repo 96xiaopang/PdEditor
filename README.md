@@ -1,5 +1,7 @@
 # PdEditor
 
+[![build](https://github.com/96xiaopang/PdEditor/actions/workflows/build.yml/badge.svg)](https://github.com/96xiaopang/PdEditor/actions/workflows/build.yml)
+
 一个用 Rust + [gpui-kit](https://crates.io/crates/gpui-kit)（GPUI 之上的界面组件库）从零绘制的 Markdown 所见即所得编辑器：代码编辑器式的分栏布局（活动栏、侧边栏、标签页、编辑区、状态栏），所见即所得的写作体验，菜单与快捷键符合常见 Markdown 编辑器的使用习惯。macOS 上完整开发与测试；Windows / Linux 已能构建并启动（实验性，见「环境要求与运行」与「已知限制」）。
 
 **亮点**
@@ -18,6 +20,29 @@
 | ![表格原地编辑](docs/screenshots/table-editing.png) | ![大纲面板](docs/screenshots/outline.png) |
 | ![公式块编辑态实时预览](docs/screenshots/math-editing.png) | ![跨文件搜索](docs/screenshots/search-files.png) |
 | ![偏好设置](docs/screenshots/prefs-general.png) | |
+
+## 下载与安装
+
+从 [Releases](https://github.com/96xiaopang/PdEditor/releases) 页面下载对应平台的包。所有产物均为未签名包，首次运行会遇到系统提示，处理方式见下。
+
+| 平台 | 包文件 | 系统要求 | 验证程度 |
+| --- | --- | --- | --- |
+| macOS Apple Silicon | `PdEditor-macOS-arm64.zip` | macOS 10.15+ | CI 构建 + 启动冒烟；macOS 完整测试（cargo test 全部通过） |
+| macOS Intel | `PdEditor-macOS-x64.zip` | macOS 10.15+ | CI 构建 + 启动冒烟（Rosetta） |
+| Windows x64 | `PdEditor-windows-x64.zip` | Windows 10+ | CI 构建 + 启动冒烟 |
+| Windows x86（32 位） | `PdEditor-windows-x86.zip` | Windows 10+ | CI 构建 + 启动冒烟（x64 上经 WoW64 运行） |
+| Windows ARM64 | `PdEditor-windows-arm64.zip` | Windows 11 ARM | 原生构建 + 启动冒烟 |
+| Linux x64 | `PdEditor-linux-x64.tar.gz` | 需要 Vulkan | CI 构建 + 启动冒烟（xvfb + 软件 Vulkan） |
+| Linux ARM64 | `PdEditor-linux-arm64.tar.gz` | 需要 Vulkan | CI 构建 + 启动冒烟 |
+| Linux x86（32 位） | `PdEditor-linux-x86.tar.gz` | 需要 Vulkan | 实验性：CI 构建 + 架构核验（32 位启动冒烟视 CI 结果） |
+
+**未签名包的首次运行**：
+
+- **macOS**：zip 内是 `PdEditor.app`（带图标、版本信息与 `.md` / `.markdown` 文档关联），解压后拖入「应用程序」。首次打开需在 Finder 中**右键 → 打开**，或执行 `xattr -cr /Applications/PdEditor.app`。
+- **Windows**：zip 内是单文件 `pd-editor.exe`（已嵌入图标与版本信息，只依赖系统自带 DLL）。SmartScreen 提示时选「更多信息 → 仍要运行」。
+- **Linux**：tar.gz 内含 `pd-editor`、`PdEditor.desktop`、`icons/hicolor` 图标与安装说明 `INSTALL.md`；按说明把文件放到 `~/.local/bin`、`~/.local/share/applications` 与 `~/.local/share/icons`。运行依赖 Vulkan（没有显卡驱动时装 mesa 的软件渲染 `lavapipe`，如 `mesa-vulkan-drivers`）；文件对话框依赖 `xdg-desktop-portal`。
+
+从源码构建的方式见下面的「环境要求与运行」。
 
 ## 功能特性
 
@@ -74,10 +99,11 @@
 ## 环境要求与运行
 
 - macOS：完整开发与测试（Apple Silicon 上开发，Intel 包经 Rosetta 启动验证）。
-- Windows x64 / Linux x64：实验性——已完成构建与启动冒烟验证（GitHub Actions，含窗口启动），日常使用未在真机长期验证；Windows arm64 / Linux arm64 仅完成构建验证。
+- Windows x64 / x86 / ARM64、Linux x64 / ARM64：实验性——CI 上已完成构建与启动冒烟验证（GitHub Actions，含窗口启动；Windows ARM64 为原生 runner），日常使用未在真机长期验证。
+- Linux x86（32 位）：实验性，在 Debian 容器里交叉构建（Ubuntu 24.04 不提供 i386 开发包），验证程度见上表。
 - Rust 1.100 或更高（edition 2024；开发环境为 rustc 1.100.1）。
 
-Linux 构建需要的系统库见 `.github/workflows/build.yml`（fontconfig / freetype / wayland / xkbcommon / ALSA 等）；运行时依赖 fontconfig、Vulkan 驱动（或 mesa 软件渲染）、文件对话框依赖 xdg-desktop-portal。Windows 产物为单个 `pd-editor.exe`，只依赖系统自带 DLL。
+Linux 构建需要的系统库见 `.github/workflows/build.yml`（fontconfig / freetype / wayland / xkbcommon / ALSA 等）；运行时依赖 fontconfig、Vulkan 驱动（或 mesa 软件渲染）、文件对话框依赖 xdg-desktop-portal。Windows 产物为单个 `pd-editor.exe`（内嵌图标与版本资源），只依赖系统自带 DLL。应用图标源文件在 `assets/icon/`（`icon.png` 1024×1024，`icon.ico` 与各尺寸 PNG 由脚本从源图派生）。
 
 ```sh
 cargo run                              # 开发运行
