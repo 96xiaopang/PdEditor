@@ -203,6 +203,8 @@ pub struct NativeMenuState {
     pub has_active_doc: bool,
     /// 活动文档的磁盘路径；未命名文档或没有活动文档时为 None。
     pub active_path: Option<PathBuf>,
+    /// 文件菜单「删除…」是否置灰：后台测试模式未设置隔离废纸篓目录时删除不可用。
+    pub trash_disabled: bool,
     pub active_is_markdown: bool,
     pub is_source_mode: bool,
     /// 活动的 Markdown 文档当前处于所见即所得模式（源码模式取反）。
@@ -543,7 +545,12 @@ fn file_menu(state: &NativeMenuState) -> NativeMenu {
         native_item_with(RevealInFinder, reveal_target_label(), false, !has_path),
         native_item_with(RenameActive, "重新命名…", false, !has_path),
         native_item_with(MoveActive, "移到…", false, !has_path),
-        native_item_with(DeleteActive, "删除…", false, !has_path),
+        native_item_with(
+            DeleteActive,
+            "删除…",
+            false,
+            !has_path || state.trash_disabled,
+        ),
         NativeMenuEntry::Separator,
         native_item_with(CloseTab, "关闭标签", false, !has_doc),
         native_item(CloseWindow, label_or("关闭窗口 ⇧⌘W", "关闭窗口")),
@@ -1053,6 +1060,7 @@ mod native_menu_tests {
         NativeMenuState {
             has_active_doc: true,
             active_path: Some(PathBuf::from("/tmp/ws/notes.md")),
+            trash_disabled: false,
             active_is_markdown: true,
             is_source_mode: false,
             is_wysiwyg: true,

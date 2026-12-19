@@ -9,9 +9,10 @@ use std::collections::VecDeque;
 
 use gpui_kit::*;
 
+use crate::bgtest;
 use crate::pandoc::PandocInfo;
 use crate::session::{SnapshotIndex, WindowSession};
-use crate::settings::{Settings, WindowRect};
+use crate::settings::Settings;
 
 use crate::app::Workbench;
 
@@ -244,7 +245,8 @@ pub(crate) fn read_window_session(
         (
             this.restoring,
             WindowSession {
-                bounds: Some(WindowRect::from_window_bounds(window.window_bounds())),
+                // 后台测试模式：窗口位置不写入会话（屏幕外坐标不落盘）。
+                bounds: bgtest::session_window_rect(window.window_bounds()),
                 docs: this.session_docs(cx),
                 active: this.session_active_index(),
                 sidebar_visible: this.workspace.sidebar_visible,

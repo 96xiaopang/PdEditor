@@ -83,7 +83,37 @@ resize 1280 800          # 调整窗口大小
 quit                     # 退出应用
 ```
 
-一个典型的隔离截图会话：`PD_EDITOR_SETTINGS_DIR` 指向全新目录 + `PD_EDITOR_THEME=light` 启动 → `osascript` 把应用调到前台 → 用 `click`/`key` 驱动到目标界面 → `screenshot`。仓库内没有强制依赖这些脚本；任何语言按上述行协议读写 socket 即可。
+一个典型的隔离截图会话见下一节「后台测试模式」：窗口不上屏、不抢前台，`click`/`key`/`screenshot` 全部走 driver。仓库内没有强制依赖这些脚本；任何语言按上述行协议读写 socket 即可。
+
+### 后台测试模式（零打扰 GUI 验证，仅 debug 构建）
+
+设置 `PD_EDITOR_TEST_BG=1`（**必须同时设置 `PD_EDITOR_SETTINGS_DIR`**，否则拒绝进入后台模式）后，应用以对使用者零打扰的方式运行，专供自动化 GUI 验证：
+
+- **不抢前台**：激活策略收紧为辅助型并进一步设为 Prohibited（无 Dock 图标、不进 ⌘Tab、`cx.activate` / `window.activate_window` 都不会夺取前台或键盘焦点）；所有窗口以 `focus: false` + `show: false` 创建，从不排序上屏。
+- **窗口在所有屏幕之外**：根据全部显示器 frame 的并集（读 `NSScreen`，因 gpui 的 `PlatformDisplay::bounds()` 会丢掉显示器原点）把窗口放在并集左侧之外；跳过 `clamp_to_screen` 与级联拉回。
+- **不写窗口位置**：会话（`session.json`）与设置（`settings.json`）里一律不记录窗口矩形，屏幕外坐标绝不落盘。
+- **剪贴板隔离**：`PD_EDITOR_TEST_CLIPBOARD_PATH=<文件>` 时，所有复制（复制为 Markdown / HTML / 纯文本、⌘C、资源管理器复制路径）写入该文件，所有粘贴（⌘V、图片粘贴 `⌃⌥⇧V`）从该文件读——图片粘贴读同目录下同名 `.png`；未设置该变量时复制 / 粘贴直接丢弃并记日志，系统剪贴板零接触。
+- **废纸篓隔离**：`PD_EDITOR_TEST_TRASH_DIR=<目录>` 时，「删除…」改为移入该目录；未设置时删除不可用（文件菜单「删除…」置灰，动作路径报错通知）。
+- **输入与截图**：全部经 gpui-kit driver 完成——事件在应用内部注入事件循环（`window.dispatch_event`），截图用 `render_to_image` 离屏渲染；`GPUI_KIT_DRIVER_SIZE` 在后台模式下**不要设置**（driver 会把窗口改到主屏居中）。
+
+窗口未上屏（未激活）时 gpui 不绘制光标与选中高亮，验证断言需以状态为准（状态栏行列、磁盘内容、driver 查询），而不是截图里的光标像素。
+
+验证脚本的公共库与采样器放在本地开发目录（`/tmp/pd-editor-dev/lib/`）：`bg.py`（后台启动、driver 命令封装、退出必 kill）、`monitor.py`（0.5s 采样前台应用 / CGWindowList / 剪贴板 / 废纸篓，证明零打扰）、`guard.py`（扫描脚本里禁止的系统级操作）。一个最小示例：
+
+```python
+import sys; sys.path.insert(0, '/tmp/pd-editor-dev/lib')
+from bg import AppSession
+from monitor import DisturbGuard
+
+guard = DisturbGuard(); guard.start()
+with AppSession(doc='/tmp/pd-editor-dev/bgtest/doc.md') as app:
+    app.click(600, 300)          # 应用内注入的点击
+    app.type('hello')            # 应用内注入的输入
+    app.key('cmd-s')             # 应用内注入的按键
+    app.shot('/tmp/pd-editor-dev/bgtest/shots/x.png')  # 离屏渲染截图
+report = guard.stop_and_report()   # 前台 / 窗口 / 剪贴板 / 废纸篓全程未变
+assert report['ok']
+```
 
 ## 测试组成
 

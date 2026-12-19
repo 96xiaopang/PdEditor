@@ -365,6 +365,41 @@ impl EditorHandle {
         }
     }
 
+    /// 后台测试模式：当前选区原文（无选区 / 空选区返回 None）。
+    pub fn selection_text(&self, cx: &App) -> Option<String> {
+        match self {
+            EditorHandle::Plain { state, .. } => selection_or_empty(state, cx),
+            EditorHandle::Markdown { view, source, mode } => match mode {
+                ViewMode::Source => selection_or_empty(source, cx),
+                ViewMode::Wysiwyg => view.read(cx).selected_source(cx),
+            },
+        }
+    }
+
+    /// 后台测试模式：把文本贴入编辑器（替换当前选区或插到光标处）。
+    /// ⌘V / ⌘X 的隔离剪贴板路径用；与真实粘贴同一条写回管线。
+    pub fn paste_text(&self, text: &str, window: &mut Window, cx: &mut App) -> bool {
+        match self {
+            EditorHandle::Plain { state, .. } => {
+                state.update(cx, |state, cx| {
+                    state.replace_text_in_range(None, text, window, cx);
+                });
+                true
+            }
+            EditorHandle::Markdown { view, source, mode } => match mode {
+                ViewMode::Source => {
+                    source.update(cx, |state, cx| {
+                        state.replace_text_in_range(None, text, window, cx);
+                    });
+                    true
+                }
+                ViewMode::Wysiwyg => view.update(cx, |view, cx| {
+                    view.replace_current_selection(text, window, cx)
+                }),
+            },
+        }
+    }
+
     /// 选中当前段落：Markdown 所见即所得下选中活动块全部内容；源码/纯文本选中当前段落。
     pub fn select_paragraph(&self, window: &mut Window, cx: &mut App) {
         match self {

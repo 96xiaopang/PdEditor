@@ -1,4 +1,5 @@
 mod app;
+mod bgtest;
 mod document;
 mod editor;
 mod export;
@@ -44,11 +45,15 @@ fn main() {
     let settings = settings::load();
     shell::set_editor_zoom(settings.editor_zoom);
     let cli_path = parse_cli_path();
+    // 后台测试模式（PD_EDITOR_TEST_BG=1）：只看环境变量，可在 run 之前判断；
+    // 真正的策略收紧在 run 闭包开头（打开任何窗口之前）执行。
+    let bg = bgtest::enabled();
     let initial_mode = theme::ThemeMode::from_settings(&settings.theme)
         .unwrap_or(theme::ThemeMode::Light);
     // 多窗口会话：第一个窗口的位置取会话里窗口 0 的矩形（在屏幕外会被恢复流程
     // 拉回；v1 会话 / 无会话 / 带路径参数 / 关闭恢复时退回 settings.window）。
-    let session_first_bounds = if cli_path.is_none() && settings.restore_session {
+    // 后台测试模式不读会话位置：窗口一律放到所有显示器之外。
+    let session_first_bounds = if !bg && cli_path.is_none() && settings.restore_session {
         settings::data_dir().and_then(|base| {
             session::load_session(&base).and_then(|file| {
                 file.windows
@@ -62,6 +67,9 @@ fn main() {
     };
 
     application().with_assets(AllAssets).run(move |cx| {
+        // 后台测试模式最先收紧激活策略（辅助型 + Prohibited）：之后的
+        // cx.activate / open_window 都不会抢前台或键盘焦点。
+        bgtest::init(cx);
         gpui_kit::init(cx);
         // 等宽字族探测（Windows / Linux 上 Menlo 不存在，缺字族会让文本布局 panic）。
         shell::resolve_fonts(cx);
@@ -76,25 +84,43 @@ fn main() {
         cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
         cx.set_menus(app::build_gpui_menus(&menus::NativeMenuState::default()));
 
-        let bounds = session_first_bounds
-            .or_else(|| {
-                settings
-                    .window
-                    .as_ref()
-                    .and_then(|rect| rect.to_window_bounds())
-            })
-            .unwrap_or_else(|| {
-                WindowBounds::centered(
-                    None,
+        let bounds = if bg {
+            // 后台测试模式：窗口放在所有显示器之外（会话 / 设置的位置不参与）。
+            bgtest::window_bounds(
+                Bounds::new(
+                    point(px(0.0), px(0.0)),
                     size(
                         px(shell::WINDOW_DEFAULT_WIDTH),
                         px(shell::WINDOW_DEFAULT_HEIGHT),
                     ),
-                    cx,
-                )
-            });
+                ),
+                cx,
+            )
+        } else {
+            session_first_bounds
+                .or_else(|| {
+                    settings
+                        .window
+                        .as_ref()
+                        .and_then(|rect| rect.to_window_bounds())
+                })
+                .unwrap_or_else(|| {
+                    WindowBounds::centered(
+                        None,
+                        size(
+                            px(shell::WINDOW_DEFAULT_WIDTH),
+                            px(shell::WINDOW_DEFAULT_HEIGHT),
+                        ),
+                        cx,
+                    )
+                })
+        };
         let options = WindowOptions {
             window_bounds: Some(bounds),
+            // 后台模式：不取焦点、不上屏（AppKit 会把完全屏幕外的窗口约束回
+            // 屏幕边缘留 40px 条；不上屏才能保证零可见）。
+            focus: !bg,
+            show: !bg,
             titlebar: Some(TitlebarOptions {
                 title: Some("PdEditor".into()),
                 appears_transparent: true,
@@ -121,7 +147,10 @@ fn main() {
         };
 
         // 启动即把应用带到前台（gpui 惯例；终端 / driver 启动的进程不会自动激活）。
-        cx.activate(true);
+        // 后台测试模式跳过：绝不抢前台。
+        if !bg {
+            cx.activate(true);
+        }
         let cli_for_window = cli_path.clone();
         open_window(options, cx, move |window, cx| {
             cx.new(|cx| app::Workbench::new(window, cx, cli_for_window.clone()))

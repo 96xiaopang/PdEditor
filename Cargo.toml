@@ -40,12 +40,14 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSData",
+    "NSGeometry",
     "NSString",
     "NSURL",
     "NSDictionary",
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSApplication",
     "NSBitmapImageRep",
     "NSGraphics",
     "NSGraphicsContext",
@@ -54,6 +56,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSPrintInfo",
     "NSPrintOperation",
     "NSResponder",
+    "NSScreen",
     "NSView",
     "objc2-core-foundation",
 ] }

@@ -207,6 +207,7 @@ fn all_enabled_menu_state() -> crate::menus::NativeMenuState {
     NativeMenuState {
         has_active_doc: true,
         active_path: Some(std::path::PathBuf::from("/tmp/ws/notes.md")),
+        trash_disabled: false,
         active_is_markdown: true,
         is_source_mode: false,
         is_wysiwyg: true,

@@ -32,6 +32,7 @@ use gpui_kit::*;
 use crate::document::{
     self, DocKind, LineEndings, OpenDoc, language_for_path, load_text_file,
 };
+use crate::bgtest;
 use crate::editor::{EditorHandle, ViewMode};
 use crate::markdown::model::BlockId;
 use crate::export;
@@ -48,7 +49,6 @@ use crate::search::{self, FileResult, SearchOptions, SearchOutcome};
 use crate::editor::markdown_view::{
     DocStats, FormatCommand, MarkdownView, MarkdownViewEvent, ParagraphCommand,
 };
-use crate::settings::WindowRect;
 use crate::state::{self, AppState};
 use crate::workspace::SidePanel;
 use crate::shell::activity_bar;
@@ -389,6 +389,10 @@ impl SearchPanelState {
 pub(crate) fn app_window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
+        // 后台测试模式：不取焦点、不上屏（AppKit 会把完全屏幕外的窗口约束回
+        // 屏幕边缘留 40px 条；不上屏才能保证零可见，driver 离屏渲染照常工作）。
+        focus: !bgtest::enabled(),
+        show: !bgtest::enabled(),
         titlebar: Some(TitlebarOptions {
             title: Some("PdEditor".into()),
             appears_transparent: true,
@@ -656,6 +660,9 @@ pub struct Workbench {
     prefs: Option<PrefsState>,
     /// 偏好设置按键拦截器（浮层打开时接管全部按键，必须最先注册）。
     _prefs_interceptor: Option<Subscription>,
+    /// 后台测试模式剪贴板拦截器：⌘C/⌘X/⌘V 全走隔离文件，不碰系统剪贴板。
+    /// 必须最先注册（先于偏好设置拦截器）；非后台模式注册的空拦截器。
+    _bg_clip_interceptor: Option<Subscription>,
     /// 非 mac 的应用内菜单栏（AppMenuBar 渲染在标题栏里）；macOS 用原生菜单栏，
     /// 该字段不编译。
     #[cfg(not(target_os = "macos"))]
@@ -696,6 +703,21 @@ impl Workbench {
                 .unwrap_or(true)
         });
 
+        // 后台测试模式剪贴板拦截器最先注册：⌘C/⌘X/⌘V 一律不落到系统剪贴板。
+        // 编辑器聚焦时走隔离文件；其余上下文（查找框等）直接吞掉。
+        let bg_clip_weak = cx.entity().downgrade();
+        let bg_clip_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if !bgtest::enabled() {
+                return;
+            }
+            let Some(this) = bg_clip_weak.upgrade() else {
+                return;
+            };
+            let handled = this.update(cx, |this, cx| this.handle_bg_clip_key(event, window, cx));
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let prefs_weak = cx.entity().downgrade();
         // 偏好设置拦截器最先注册：浮层打开时先于快速打开 / 查找 / 搜索 / 编辑器拦截器，
         // 由它决定放行（偏好设置输入框）或吞掉（其余按键，避免落到文档与工作区动作）。
@@ -793,6 +815,7 @@ impl Workbench {
             pandoc_busy: false,
             prefs: None,
             _prefs_interceptor: Some(prefs_interceptor),
+            _bg_clip_interceptor: Some(bg_clip_interceptor),
             sidebar_visible_override: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: None,
@@ -1008,6 +1031,7 @@ impl Workbench {
 
             has_active_doc: active.is_some(),
             active_path: active.and_then(|doc| doc.path.clone()),
+            trash_disabled: bgtest::menu_delete_disabled(),
             active_is_markdown: active.is_some_and(|doc| doc.kind == DocKind::Markdown),
             is_source_mode: active
                 .is_some_and(|doc| doc.editor.view_mode() == Some(ViewMode::Source)),
@@ -1110,8 +1134,11 @@ impl Workbench {
         settings.sidebar_panel = self.workspace.sidebar_panel;
         settings.editor_zoom = crate::shell::editor_zoom();
         settings.theme = theme;
-        if let Some(bounds) = bounds {
-            settings.window = Some(WindowRect::from_window_bounds(bounds));
+        // 后台测试模式：窗口位置不写入设置（屏幕外坐标绝不落盘）。
+        if let Some(bounds) = bounds
+            && let Some(rect) = bgtest::persisted_window_rect(bounds)
+        {
+            settings.window = Some(rect);
         }
         crate::settings::save(settings);
     }
@@ -1339,6 +1366,7 @@ impl Workbench {
         }
         let first = windows.remove(0);
         // 其余窗口的矩形：越界拉回主屏幕；没有记录时级联错开（v1 兼容路径只有一个窗口，走不到）。
+        // 后台测试模式：一律放到所有显示器之外（不拉回屏幕、不级联）。
         let screen = state::main_screen_bounds(cx);
         let current = window.window_bounds().get_bounds();
         let mut pairs: Vec<(Bounds<Pixels>, WindowSession)> = Vec::new();
@@ -1349,10 +1377,14 @@ impl Workbench {
                 .and_then(|rect| rect.to_window_bounds())
                 .map(|bounds| bounds.get_bounds())
                 .unwrap_or_else(|| state::cascaded_bounds(current));
-            let clamped = screen
-                .map(|screen| state::clamp_to_screen(raw, screen))
-                .unwrap_or(raw);
-            pairs.push((clamped, piece));
+            let placed = if bgtest::enabled() {
+                bgtest::window_bounds(raw, cx).get_bounds()
+            } else {
+                screen
+                    .map(|screen| state::clamp_to_screen(raw, screen))
+                    .unwrap_or(raw)
+            };
+            pairs.push((placed, piece));
         }
         let main_handle = self.window_handle;
         cx.spawn_in(window, async move |_weak, cx| {
@@ -1415,8 +1447,10 @@ impl Workbench {
             Some(crash) => {
                 log::info!("crash restore dialog: {} entries in {} windows", crash.len(), pieces.len());
                 self.restore_pieces = Some(pieces);
-                // 主窗口带到前台，保证恢复对话框可见。
-                window.activate_window();
+                // 主窗口带到前台，保证恢复对话框可见（后台测试模式跳过：不抢前台）。
+                if !bgtest::enabled() {
+                    window.activate_window();
+                }
                 self.show_restore_dialog(crash, window, cx);
             }
         }
@@ -2160,23 +2194,34 @@ impl Workbench {
             }
             MenuAction::CopyPath => {
                 if let Some(path) = menu_target_path(&target) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned()));
+                    let text = path.to_string_lossy().into_owned();
+                    // 后台测试模式：复制写入隔离文件，不碰系统剪贴板。
+                    if bgtest::enabled() {
+                        bgtest::copy_text(&text, cx);
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
                 }
             }
             MenuAction::CopyRelativePath => {
-                if let Some(path) = menu_target_path(&target) {
-                    let relative = self
-                        .workspace
-                        .root
-                        .as_ref()
-                        .and_then(|root| path.strip_prefix(root).ok())
-                        .map(|rest| {
-                            let text = rest.to_string_lossy().into_owned();
-                            if text.is_empty() { ".".to_string() } else { text }
-                        })
-                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                    cx.write_to_clipboard(ClipboardItem::new_string(relative));
-                }
+                    if let Some(path) = menu_target_path(&target) {
+                        let relative = self
+                            .workspace
+                            .root
+                            .as_ref()
+                            .and_then(|root| path.strip_prefix(root).ok())
+                            .map(|rest| {
+                                let text = rest.to_string_lossy().into_owned();
+                                if text.is_empty() { ".".to_string() } else { text }
+                            })
+                            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                        // 后台测试模式：复制写入隔离文件，不碰系统剪贴板。
+                        if bgtest::enabled() {
+                            bgtest::copy_text(&relative, cx);
+                        } else {
+                            cx.write_to_clipboard(ClipboardItem::new_string(relative));
+                        }
+                    }
             }
             MenuAction::Rename => {
                 if let Some(path) = menu_target_path(&target) {
@@ -2825,7 +2870,12 @@ impl Workbench {
         cx.spawn_in(window, async move |_weak, cx| {
             let result = cx
                 .background_spawn(async move {
-                    trash::delete(&delete_path).map_err(|err| err.to_string())
+                    // 后台测试模式：移入隔离「废纸篓」目录；未设置时该操作不可用。
+                    if bgtest::enabled() {
+                        bgtest::move_to_trash(&delete_path)
+                    } else {
+                        trash::delete(&delete_path).map_err(|err| err.to_string())
+                    }
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -3372,7 +3422,12 @@ impl Workbench {
             CopyKind::Markdown => doc.editor.copy_as_markdown(cx),
             CopyKind::Html => doc.editor.copy_as_html(cx),
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        // 后台测试模式：复制写入隔离文件（未设置时丢弃），不碰系统剪贴板。
+        if bgtest::enabled() {
+            bgtest::copy_text(&text, cx);
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     pub(crate) fn select_paragraph_in_active(
@@ -3550,6 +3605,67 @@ impl Workbench {
             && let Some(view) = doc.editor.markdown_view()
         {
             view.update(cx, |view, cx| view.set_find_highlights(Vec::new(), None, cx));
+        }
+    }
+
+    /// 后台测试模式剪贴板拦截器：⌘C 复制选区、⌘X 剪切（复制后清空选区）、
+    /// ⌘V 粘贴，全部走隔离剪贴板文件。返回 true 表示事件已消费——
+    /// 无论是否编辑器聚焦都消费这三个组合键，保证系统剪贴板零接触。
+    fn handle_bg_clip_key(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let modifiers = &event.keystroke.modifiers;
+        let cmd = if cx.platform_info().is_mac() {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+        // 只拦普通 ⌘C/⌘X/⌘V（⌘⇧C 等复制为…走动作路径，不受影响）。
+        if !cmd || modifiers.shift || modifiers.alt || modifiers.function {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "c" => {
+                if let Some(text) = self.active_selection_text(cx) {
+                    bgtest::copy_text(&text, cx);
+                }
+                true
+            }
+            "x" => {
+                if let Some(text) = self.active_selection_text(cx) {
+                    bgtest::copy_text(&text, cx);
+                    self.active_paste_text("", window, cx);
+                }
+                true
+            }
+            "v" => {
+                if let Some(text) = bgtest::paste_text() {
+                    self.active_paste_text(&text, window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 活动编辑器的选区文本（后台模式 ⌘C / ⌘X 用；无选区返回 None）。
+    fn active_selection_text(&self, cx: &Context<Self>) -> Option<String> {
+        let id = self.workspace.active?;
+        self.workspace
+            .doc(id)
+            .and_then(|doc| doc.editor.selection_text(cx))
+    }
+
+    /// 活动编辑器里替换选区 / 插入文本（后台模式 ⌘V / ⌘X 用）。
+    fn active_paste_text(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.workspace.active else {
+            return;
+        };
+        if let Some(doc) = self.workspace.doc(id) {
+            doc.editor.paste_text(text, window, cx);
         }
     }
 
@@ -4272,22 +4388,36 @@ impl Workbench {
     }
 
     /// 从剪贴板读取图片并存盘（目录与插入图片统一走 `reserve_image_target`）后插入。
+    /// 后台测试模式：从隔离剪贴板文件同目录下的 PNG 读取，不碰系统剪贴板。
     pub(crate) fn paste_image_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
-            window.push_notification(Notification::info("剪贴板里没有图片").title("图像"), cx);
-            return;
-        };
-        let Some(image) = item.entries.iter().find_map(|entry| match entry {
-            ClipboardEntry::Image(image) => Some(image.clone()),
-            _ => None,
-        }) else {
-            window.push_notification(Notification::info("剪贴板里没有图片").title("图像"), cx);
-            return;
+        let bytes = if bgtest::enabled() {
+            match bgtest::paste_image() {
+                Some(bytes) => bytes,
+                None => {
+                    window.push_notification(Notification::info("剪贴板里没有图片").title("图像"), cx);
+                    return;
+                }
+            }
+        } else {
+            let Some(item) = cx.read_from_clipboard() else {
+                window.push_notification(Notification::info("剪贴板里没有图片").title("图像"), cx);
+                return;
+            };
+            match item.entries.iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+                _ => None,
+            }) {
+                Some(bytes) => bytes,
+                None => {
+                    window.push_notification(Notification::info("剪贴板里没有图片").title("图像"), cx);
+                    return;
+                }
+            }
         };
         let stamp = clipboard_timestamp();
         let name = format!("image-{stamp}.png");
         let written = self.reserve_image_target(&name, cx).and_then(|(target, rel_path)| {
-            let decoded = image::load_from_memory(&image.bytes);
+            let decoded = image::load_from_memory(&bytes);
             let result = match decoded {
                 Ok(dynamic) => dynamic
                     .save_with_format(&target, image::ImageFormat::Png)
@@ -7256,14 +7386,21 @@ impl Workbench {
 
     /// 新建窗口 ⇧⌘N：继承当前窗口打开的文件夹，带一个新的未命名文档；
     /// 位置相对当前窗口向右下错开 24px（级联），越出屏幕时拉回；新窗口获得焦点。
+    /// 后台测试模式：窗口放在所有显示器之外，不级联、不拉回屏幕、不取焦点。
     pub(crate) fn new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.workspace.root.clone();
-        let bounds = state::cascaded_bounds(window.window_bounds().get_bounds());
-        let bounds = state::main_screen_bounds(cx)
-            .map(|screen| state::clamp_to_screen(bounds, screen))
-            .unwrap_or(bounds);
+        let bounds = if bgtest::enabled() {
+            bgtest::window_bounds(window.window_bounds().get_bounds(), cx)
+        } else {
+            let bounds = state::cascaded_bounds(window.window_bounds().get_bounds());
+            WindowBounds::Windowed(
+                state::main_screen_bounds(cx)
+                    .map(|screen| state::clamp_to_screen(bounds, screen))
+                    .unwrap_or(bounds),
+            )
+        };
         let task = gpui_kit::open_window(
-            app_window_options(WindowBounds::Windowed(bounds)),
+            app_window_options(bounds),
             cx,
             |window, cx| cx.new(|cx| Workbench::new_extra(window, cx)),
         );
@@ -7295,7 +7432,12 @@ impl Workbench {
         let Some(entry) = state::next_window_after(self.window_handle, cx) else {
             return;
         };
-        let _ = entry.handle.update(cx, |_, window, _cx| window.activate_window());
+        // 后台测试模式跳过激活：不抢前台。
+        let _ = entry.handle.update(cx, |_, window, _cx| {
+            if !bgtest::enabled() {
+                window.activate_window();
+            }
+        });
     }
 
     /// 「窗口」菜单点击某个窗口：把它带到最前。
@@ -7308,7 +7450,12 @@ impl Workbench {
         let Some(entry) = state::find_window(cx, WindowId::from(action.window_id)) else {
             return;
         };
-        let _ = entry.handle.update(cx, |_, window, _cx| window.activate_window());
+        // 后台测试模式跳过激活：不抢前台。
+        let _ = entry.handle.update(cx, |_, window, _cx| {
+            if !bgtest::enabled() {
+                window.activate_window();
+            }
+        });
     }
 
     /// ⌘Q：收集全部窗口的全部未保存文档（按窗口创建顺序、窗口内按标签顺序），
@@ -7350,7 +7497,10 @@ impl Workbench {
         if step.window == self.window_handle {
             // 本窗口：直接弹（避免重入自己的实体借用）。
             if self.workspace.doc(step.doc).is_some_and(|doc| doc.dirty) {
-                window.activate_window();
+                // 后台测试模式跳过激活：对话框在屏幕外窗口里，靠状态核对验证。
+                if !bgtest::enabled() {
+                    window.activate_window();
+                }
                 self.show_unsaved_dialog(step.doc, CloseRequest::Quit, window, cx);
             } else {
                 self.pump_quit(window, cx);
@@ -7358,7 +7508,10 @@ impl Workbench {
         } else {
             let ok = state::update_workbench(step.window, cx, |this, window, cx| {
                 if this.workspace.doc(step.doc).is_some_and(|doc| doc.dirty) {
-                    window.activate_window();
+                    // 后台测试模式跳过激活：不抢前台。
+                    if !bgtest::enabled() {
+                        window.activate_window();
+                    }
                     this.show_unsaved_dialog(step.doc, CloseRequest::Quit, window, cx);
                 } else {
                     this.pump_quit(window, cx);
