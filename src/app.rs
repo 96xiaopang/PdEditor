@@ -9520,6 +9520,10 @@ impl Render for Workbench {
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.set_sidebar_panel(SidePanel::Search, window, cx);
             }),
+            // 与 ⌘, / 菜单「偏好设置…」同一入口：toggle_prefs 自带打开/关闭切换。
+            cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_prefs(window, cx);
+            }),
             on_toggle_theme,
         )
         .into_any_element();

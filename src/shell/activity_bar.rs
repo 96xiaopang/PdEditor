@@ -1,4 +1,4 @@
-//! 活动栏：顶部"文件树 / 大纲"按钮，底部主题切换按钮。
+//! 活动栏：顶部"文件树 / 大纲"按钮，底部设置与主题切换按钮。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,6 +14,13 @@ use crate::shell::{
 };
 use crate::theme::{Palette, ThemeMode};
 
+/// 设置按钮 tooltip：非 mac 平台沿用 Ctrl 形式（与偏好设置浮层的快捷键文案一致）。
+const SETTINGS_TOOLTIP: &str = if cfg!(target_os = "macos") {
+    "偏好设置 ⌘,"
+} else {
+    "偏好设置 Ctrl+,"
+};
+
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     palette: &'static Palette,
@@ -26,6 +33,7 @@ pub fn render(
     on_show_files: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_show_outline: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_show_search: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_open_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_toggle_theme: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let files_highlight = sidebar_visible && files_active;
@@ -74,12 +82,21 @@ pub fn render(
                     on_show_search,
                 )),
         )
-        .child(theme_button(
-            palette,
-            mode,
-            theme_button_bounds,
-            on_toggle_theme,
-        ))
+        // 底部一组：设置在主题切换的正上方，间距与顶部按钮组一致。
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .child(settings_button(palette, on_open_settings))
+                .child(theme_button(
+                    palette,
+                    mode,
+                    theme_button_bounds,
+                    on_toggle_theme,
+                )),
+        )
 }
 
 fn activity_button(
@@ -113,6 +130,33 @@ fn activity_button(
                 .when(!active, |this| {
                     this.group_hover(id, |style| style.text_color(palette.fg))
                 }),
+        )
+}
+
+/// 设置按钮：外观与主题切换按钮一致，点击打开偏好设置浮层（与 ⌘, 同一入口）。
+fn settings_button(
+    palette: &'static Palette,
+    on_open_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("settings")
+        .group("settings")
+        .size(px(ACTIVITY_BUTTON_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .aria_label("偏好设置")
+        .tooltip(|window, cx| Tooltip::new(SETTINGS_TOOLTIP).build(window, cx))
+        .on_click(on_open_settings)
+        .test_support()
+        .child(
+            svg()
+                .path(IconName::Settings.path())
+                .size(px(ACTIVITY_ICON_SIZE))
+                .text_color(palette.fg_muted)
+                .group_hover("settings", |style| style.text_color(palette.fg)),
         )
 }
 
