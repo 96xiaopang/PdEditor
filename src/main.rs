@@ -14,6 +14,7 @@ mod settings;
 mod shell;
 mod state;
 mod theme;
+mod timefmt;
 mod workspace;
 
 use std::path::PathBuf;
@@ -62,6 +63,8 @@ fn main() {
 
     application().with_assets(AllAssets).run(move |cx| {
         gpui_kit::init(cx);
+        // 等宽字族探测（Windows / Linux 上 Menlo 不存在，缺字族会让文本布局 panic）。
+        shell::resolve_fonts(cx);
         theme::init(cx, initial_mode);
         // 公式转换的全局缓存（渲染与导出共用，见 markdown::math）。
         cx.set_global(crate::markdown::math::MathCache::default());
@@ -101,6 +104,12 @@ fn main() {
                 )),
             }),
             app_owns_titlebar_drag: true,
+            // Linux 请求客户端装饰（标题栏与窗口按钮自绘）；其余平台忽略。
+            window_decorations: if cfg!(target_os = "linux") {
+                Some(WindowDecorations::Client)
+            } else {
+                None
+            },
             // 主题圆形动画约 700ms，不希望窗口未处于 key 状态时被 30fps 节流。
             inactive_frame_interval: None,
             window_min_size: Some(size(

@@ -40,7 +40,7 @@ use crate::markdown::render::{
 use crate::markdown::source::{MarkdownSourceHighlighter, SourceHighlightSpec};
 use crate::markdown::table::{Align, Table};
 use crate::shell::{
-    DIVIDER, FONT_FAMILY_MONO, FONT_FAMILY_UI, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
+    DIVIDER, FONT_FAMILY_UI, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
     MARKDOWN_BOTTOM_PADDING, MARKDOWN_CODE_FONT_SIZE, MARKDOWN_CODE_LANG_GAP,
     MARKDOWN_CODE_LANG_LINE_HEIGHT, MARKDOWN_CODE_LINE_HEIGHT_PX, MARKDOWN_CODE_PADDING_X,
     MARKDOWN_CODE_PADDING_Y, MARKDOWN_CONTENT_MAX_WIDTH,
@@ -5995,7 +5995,7 @@ fn source_measurement_runs(
         family: if is_prose_kind(kind) {
             FONT_FAMILY_UI.into()
         } else {
-            FONT_FAMILY_MONO.into()
+            crate::shell::mono_family().into()
         },
         features: Default::default(),
         fallbacks: None,
@@ -6069,7 +6069,7 @@ fn editor_style_runs(
     let family: SharedString = if is_prose_kind(kind) {
         FONT_FAMILY_UI.into()
     } else {
-        FONT_FAMILY_MONO.into()
+        crate::shell::mono_family().into()
     };
     let make = |len: usize, weight: f32, style: FontStyle, bg: Option<Hsla>| TextRun {
         len,
@@ -6394,7 +6394,7 @@ fn mono_line_offset(line: &str, x: Pixels, window: &Window, palette: &'static Pa
     let run = TextRun {
         len: line.len(),
         font: Font {
-            family: FONT_FAMILY_MONO.into(),
+            family: crate::shell::mono_family().into(),
             features: Default::default(),
             fallbacks: None,
             weight: FontWeight::NORMAL,

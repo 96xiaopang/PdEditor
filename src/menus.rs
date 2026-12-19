@@ -54,6 +54,32 @@ fn item(action: MenuAction, label: &'static str) -> MenuEntry {
     MenuEntry::Item { action, label }
 }
 
+/// 菜单文案按平台取值：macOS 保持原样（含嵌入式快捷键符号），
+/// 非 mac 用不含 ⌘/⌥ 的朴素文案（快捷键由弹层菜单按键位表自动显示 Ctrl/Alt）。
+pub(crate) fn is_mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// 「在 Finder 中显示」按平台换称谓。
+pub(crate) fn reveal_target_label() -> &'static str {
+    if is_mac() {
+        "在 Finder 中显示"
+    } else if cfg!(target_os = "windows") {
+        "在资源管理器中显示"
+    } else {
+        "在文件管理器中显示"
+    }
+}
+
+/// mac 专用标签（尾缀嵌快捷键）与非 mac 的朴素标签二选一。
+fn label_or(mac_label: &'static str, plain: &'static str) -> &'static str {
+    if is_mac() {
+        mac_label
+    } else {
+        plain
+    }
+}
+
 /// 资源管理器菜单：文件行 / 文件夹行 / 空白区域 / 无工作区。
 pub fn explorer_menu(target: &ExplorerMenuTarget) -> Vec<MenuEntry> {
     use MenuAction::*;
@@ -61,7 +87,7 @@ pub fn explorer_menu(target: &ExplorerMenuTarget) -> Vec<MenuEntry> {
         ExplorerMenuTarget::File(_) => vec![
             item(Open, "打开"),
             item(OpenWithDefault, "用默认应用打开"),
-            item(RevealInFinder, "在 Finder 中显示"),
+            item(RevealInFinder, reveal_target_label()),
             item(CopyPath, "复制路径"),
             item(CopyRelativePath, "复制相对路径"),
             MenuEntry::Separator,
@@ -72,7 +98,7 @@ pub fn explorer_menu(target: &ExplorerMenuTarget) -> Vec<MenuEntry> {
             item(NewFolder, "新建文件夹…"),
         ],
         ExplorerMenuTarget::Folder(_) => vec![
-            item(RevealInFinder, "在 Finder 中显示"),
+            item(RevealInFinder, reveal_target_label()),
             item(CopyPath, "复制路径"),
             item(CopyRelativePath, "复制相对路径"),
             MenuEntry::Separator,
@@ -482,10 +508,12 @@ fn file_menu(state: &NativeMenuState) -> NativeMenu {
     ));
 
     // 导出子菜单：内置三项 + 基于 pandoc 的格式（对齐 Typora），底部列自定义导出命令。
+    // 导出 PDF / 图片（以及打印）依赖 macOS 的 WebKit 渲染，非 mac 置灰。
+    let macos_only = !is_mac();
     let mut export_items = vec![
         native_item_with(ExportHtml, "导出 HTML…", false, !has_doc),
-        native_item_with(ExportPdf, "导出 PDF…", false, !has_doc),
-        native_item_with(ExportImage, "图片…", false, !has_doc),
+        native_item_with(ExportPdf, "导出 PDF…", false, !has_doc || macos_only),
+        native_item_with(ExportImage, "图片…", false, !has_doc || macos_only),
         NativeMenuEntry::Separator,
     ];
     for format in PandocFormat::ALL {
@@ -504,35 +532,41 @@ fn file_menu(state: &NativeMenuState) -> NativeMenu {
         .map(|kind| native_item(ImportPandoc(kind), kind.menu_label()))
         .collect();
 
+    let mut items = vec![
+        native_item(NewWindow, label_or("新建窗口 ⇧⌘N", "新建窗口")),
+        native_item(NewFile, "新建"),
+        native_item(OpenFile, "打开…"),
+        native_item(OpenFolder, "打开文件夹…"),
+        native_submenu("打开最近", recent_items, false),
+        native_item(QuickOpen, "快速打开…"),
+        NativeMenuEntry::Separator,
+        native_item_with(RevealInFinder, reveal_target_label(), false, !has_path),
+        native_item_with(RenameActive, "重新命名…", false, !has_path),
+        native_item_with(MoveActive, "移到…", false, !has_path),
+        native_item_with(DeleteActive, "删除…", false, !has_path),
+        NativeMenuEntry::Separator,
+        native_item_with(CloseTab, "关闭标签", false, !has_doc),
+        native_item(CloseWindow, label_or("关闭窗口 ⇧⌘W", "关闭窗口")),
+        native_item_with(CloseAllTabs, "全部关闭", false, !has_docs),
+        NativeMenuEntry::Separator,
+        native_item_with(SaveFile, "存储", false, !has_doc),
+        native_item_with(SaveAs, "存储为…", false, !has_doc),
+        native_item_with(SaveAll, "保存全部", false, !has_docs),
+        NativeMenuEntry::Separator,
+        native_submenu("导入", import_items, false),
+        native_submenu("导出", export_items, !has_doc),
+        native_item_with(Print, label_or("打印… ⌘P", "打印…"), false, !has_doc || macos_only),
+    ];
+    // 非 mac 没有应用菜单：偏好设置入口放在「文件」底部（Windows 惯例）。
+    if !is_mac() {
+        items.push(NativeMenuEntry::Separator);
+        items.push(native_item(OpenSettings, "偏好设置…"));
+    }
+    items.push(NativeMenuEntry::Separator);
+    items.push(native_item(Quit, "退出 PdEditor"));
     NativeMenu {
         name: "文件",
-        items: vec![
-            native_item(NewWindow, "新建窗口 ⇧⌘N"),
-            native_item(NewFile, "新建"),
-            native_item(OpenFile, "打开…"),
-            native_item(OpenFolder, "打开文件夹…"),
-            native_submenu("打开最近", recent_items, false),
-            native_item(QuickOpen, "快速打开…"),
-            NativeMenuEntry::Separator,
-            native_item_with(RevealInFinder, "在 Finder 中显示", false, !has_path),
-            native_item_with(RenameActive, "重新命名…", false, !has_path),
-            native_item_with(MoveActive, "移到…", false, !has_path),
-            native_item_with(DeleteActive, "删除…", false, !has_path),
-            NativeMenuEntry::Separator,
-            native_item_with(CloseTab, "关闭标签", false, !has_doc),
-            native_item(CloseWindow, "关闭窗口 ⇧⌘W"),
-            native_item_with(CloseAllTabs, "全部关闭", false, !has_docs),
-            NativeMenuEntry::Separator,
-            native_item_with(SaveFile, "存储", false, !has_doc),
-            native_item_with(SaveAs, "存储为…", false, !has_doc),
-            native_item_with(SaveAll, "保存全部", false, !has_docs),
-            NativeMenuEntry::Separator,
-            native_submenu("导入", import_items, false),
-            native_submenu("导出", export_items, !has_doc),
-            native_item_with(Print, "打印… ⌘P", false, !has_doc),
-            NativeMenuEntry::Separator,
-            native_item(Quit, "退出 PdEditor"),
-        ],
+        items,
     }
 }
 
@@ -558,7 +592,7 @@ fn edit_menu(state: &NativeMenuState) -> NativeMenu {
             native_item_with(FindNext, "查找下一个", false, !has_doc),
             native_item_with(FindPrev, "查找上一个", false, !has_doc),
             native_item_with(Replace, "替换", false, !has_doc),
-            native_item(SearchInFiles, "在文件中搜索 ⇧⌘F"),
+            native_item(SearchInFiles, label_or("在文件中搜索 ⇧⌘F", "在文件中搜索")),
             NativeMenuEntry::Separator,
             native_submenu(
                 "选择",
@@ -792,7 +826,7 @@ fn paragraph_menu(state: &NativeMenuState) -> NativeMenu {
             ),
             native_item_with(
                 ToggleMathBlock,
-                "公式块 ⌥⌘B",
+                label_or("公式块 ⌥⌘B", "公式块"),
                 on && state.can_math_ops && state.is_math_block,
                 !(on && state.can_math_ops),
             ),

@@ -236,9 +236,18 @@ pub fn ensure_ext(path: PathBuf, ext: &str) -> PathBuf {
 
 // ---- 占位符与 shell 转义 ----
 
-/// shell 单引号转义：路径里可能有空格、单引号、`$`、反引号。
+/// shell 转义：路径里可能有空格、引号、`$`、反引号。
+/// 类 Unix 走 POSIX 单引号规则；Windows 的自定义导出命令由 `cmd /C` 执行，
+/// 用双引号包裹并把内嵌双引号写成 `""`。
 pub fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// 自定义导出命令的占位符替换。`output_path` 缺省时保留占位符原样。
@@ -310,6 +319,14 @@ pub fn run_process(
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        // CREATE_NEW_PROCESS_GROUP 让子进程脱离调用方的控制台组，
+        // 超时后 taskkill /T 才能把整棵树连同孙进程一起清掉。
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
@@ -375,14 +392,24 @@ pub fn run_process(
     }
 }
 
-/// 超时清理：unix 上按进程组强杀（`/bin/kill -9 -<pgid>`，pgid = 子进程 pid），
-/// 其他平台退化为直接杀子进程。杀完等待子进程退出，保证不留残留。
+/// 超时清理：unix 上按进程组强杀（`/bin/kill -9 -<pgid>`，pgid = 子进程 pid）；
+/// Windows 用 `taskkill /T /F` 连同整棵子进程树一起强杀。
+/// 杀完等待子进程退出，保证不留残留。
 fn kill_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
         // process_group(0) 让子进程成为组长：组 id 就是子进程 pid。
         let _ = Command::new("/bin/kill")
             .args(["-9".to_string(), format!("-{}", child.id())])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        // /T 连带子进程树、/F 强制终止；进程已退出时 taskkill 报错，忽略即可。
+        let _ = Command::new("taskkill")
+            .args(["/PID".to_string(), child.id().to_string(), "/T".to_string(), "/F".to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -424,7 +451,7 @@ pub struct PandocInfo {
     pub version: String,
 }
 
-/// 探测候选：`PD_EDITOR_PANDOC` → PATH → 常见 Homebrew 位置。
+/// 探测候选：`PD_EDITOR_PANDOC` → PATH → 各平台常见安装位置。
 /// （macOS 从 Finder 启动的应用 PATH 很短，后面的候选是给那种场景兜底的。）
 fn detect_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
@@ -433,14 +460,45 @@ fn detect_candidates() -> Vec<PathBuf> {
     {
         candidates.push(PathBuf::from(value));
     }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join("pandoc"));
+    #[cfg(windows)]
+    {
+        for dir in path_dirs() {
+            candidates.push(dir.join("pandoc.exe"));
+        }
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            candidates.push(PathBuf::from(program_files).join("Pandoc").join("pandoc.exe"));
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            candidates.push(local.join("Pandoc").join("pandoc.exe"));
         }
     }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/pandoc"));
-    candidates.push(PathBuf::from("/usr/local/bin/pandoc"));
+    #[cfg(not(windows))]
+    {
+        for dir in path_dirs() {
+            candidates.push(dir.join("pandoc"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            candidates.push(PathBuf::from("/opt/homebrew/bin/pandoc"));
+            candidates.push(PathBuf::from("/usr/local/bin/pandoc"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            candidates.push(PathBuf::from("/usr/local/bin/pandoc"));
+            if let Some(home) = dirs::home_dir() {
+                candidates.push(home.join(".local/bin/pandoc"));
+                candidates.push(home.join(".cargo/bin/pandoc"));
+            }
+        }
+    }
     candidates
+}
+
+/// `PATH` 里的目录列表（空 / 不存在时返回空）。
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
 }
 
 /// 运行 `pandoc --version` 确认可执行并取版本号（首行 `pandoc 3.11`）。
@@ -470,6 +528,8 @@ fn probe_version(path: &Path) -> Option<String> {
 }
 
 /// 登录 shell 的 PATH 里找 pandoc（只做一次并缓存；失败也缓存，避免每次导出都拉起 shell）。
+/// 仅类 Unix：Windows 没有登录 shell 概念。
+#[cfg(unix)]
 fn login_shell_pandoc() -> &'static Option<PathBuf> {
     static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -501,6 +561,7 @@ pub fn detect() -> Option<PandocInfo> {
         return None;
     }
     let mut candidates = detect_candidates();
+    #[cfg(unix)]
     candidates.extend(login_shell_pandoc().clone());
     detect_with(candidates, probe_version)
 }
@@ -605,16 +666,20 @@ pub fn run_import(
     })
 }
 
-/// 自定义导出命令：`/bin/sh -c <command>`，Markdown 源码走 stdin，
-/// 工作目录 = 文档所在目录（没有时由调用方传主目录）。
+/// 自定义导出命令：类 Unix 用 `/bin/sh -c`，Windows 用 `cmd /C`；
+/// Markdown 源码走 stdin，工作目录 = 文档所在目录（没有时由调用方传主目录）。
 pub fn run_custom_command(command: &str, cwd: Option<&Path>, markdown: &str) -> Result<(), String> {
-    let outcome = run_process(
-        "/bin/sh",
-        &["-c".to_string(), command.to_string()],
-        cwd,
-        Some(markdown),
-        export_timeout(),
+    #[cfg(windows)]
+    let (program, args) = (
+        "cmd",
+        vec!["/C".to_string(), command.to_string()],
     );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        "/bin/sh",
+        vec!["-c".to_string(), command.to_string()],
+    );
+    let outcome = run_process(program, &args, cwd, Some(markdown), export_timeout());
     finish_run(outcome, "自定义导出命令")
 }
 

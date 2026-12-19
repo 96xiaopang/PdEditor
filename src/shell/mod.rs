@@ -19,8 +19,40 @@ pub const RADIUS: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
 pub const FONT_FAMILY_UI: &str = ".SystemUIFont";
-pub const FONT_FAMILY_MONO: &str = "Menlo";
 pub const UI_FONT_SIZE: f32 = 13.0;
+
+/// 等宽字体候选（按平台优先级排列）；缺失的字族会让 gpui 布局 panic，
+/// 所以启动时在 `resolve_fonts` 里探测已安装字族并选定第一个可用的。
+const MONO_FAMILY_CANDIDATES: &[&str] = if cfg!(target_os = "macos") {
+    &["Menlo", "Monaco", "Courier New"]
+} else if cfg!(target_os = "windows") {
+    // Cascadia Mono 随 Windows Terminal 分发（Win11 内置），旧系统退到 Consolas。
+    &["Cascadia Mono", "Consolas", "Courier New"]
+} else {
+    &["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"]
+};
+
+static MONO_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// 当前等宽字族；`resolve_fonts` 之前（测试等场景）返回候选里的第一个。
+pub fn mono_family() -> &'static str {
+    MONO_FAMILY.get().copied().unwrap_or(MONO_FAMILY_CANDIDATES[0])
+}
+
+/// 启动时探测等宽字族：逐个候选向文本系统解析，解析结果与「必然缺失的字族」
+/// 不同即视为已安装（与 gpui-component 的探测方式一致）。
+pub fn resolve_fonts(cx: &gpui_kit::App) {
+    MONO_FAMILY.get_or_init(|| {
+        let text_system = cx.text_system();
+        let missing = text_system
+            .resolve_font(&gpui_kit::font("pd-editor-font-that-is-not-installed"));
+        MONO_FAMILY_CANDIDATES
+            .iter()
+            .copied()
+            .find(|family| text_system.resolve_font(&gpui_kit::font(*family)) != missing)
+            .unwrap_or(FONT_FAMILY_UI)
+    });
+}
 
 // ---- 窗口 ----
 

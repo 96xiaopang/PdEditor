@@ -80,21 +80,7 @@ pub fn preview_for_doc(setting: &str) -> String {
 
 /// YYYYMMDD。
 pub fn today() -> String {
-    // date 命令在所有目标平台可用；失败时退回 epoch 天数换算的近似值（仅影响目录名）。
-    std::process::Command::new("date")
-        .arg("+%Y%m%d")
-        .output()
-        .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit()))
-        .unwrap_or_else(|| {
-            let days = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_secs() / 86400)
-                .unwrap_or(0);
-            format!("{days}")
-        })
+    crate::timefmt::today()
 }
 
 /// 目标目录相对文档目录的展示路径（Markdown 里写的相对路径，正斜杠分隔）。

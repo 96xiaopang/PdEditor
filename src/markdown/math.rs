@@ -472,7 +472,8 @@ fn engine_step(head: Option<&MathKey>) -> Option<(MathKey, MathStatus)> {
     head.map(|key| {
         (
             key.clone(),
-            MathStatus::Failed("此平台暂不支持公式渲染".to_string()),
+            // 非 mac 没有 WebKit 离屏渲染：公式块按源码显示（render 层处理 Failed）。
+            MathStatus::Failed("公式渲染目前仅在 macOS 上提供".to_string()),
         )
     })
 }

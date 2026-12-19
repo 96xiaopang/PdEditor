@@ -18,7 +18,7 @@ pub use palette::{DARK, LIGHT, Palette};
 pub use transition::ThemeTransition;
 
 use crate::shell::{
-    DIALOG_OVERLAY_OPACITY, EDITOR_FONT_SIZE, FONT_FAMILY_MONO, FONT_FAMILY_UI, RADIUS, RADIUS_LG,
+    DIALOG_OVERLAY_OPACITY, EDITOR_FONT_SIZE, mono_family, FONT_FAMILY_UI, RADIUS, RADIUS_LG,
     UI_FONT_SIZE,
 };
 
@@ -196,7 +196,7 @@ fn align_kit_theme(cx: &mut App) {
     });
     KitTheme::update(cx, |theme| {
         theme.font_family = FONT_FAMILY_UI.into();
-        theme.mono_font_family = FONT_FAMILY_MONO.into();
+        theme.mono_font_family = mono_family().into();
         theme.font_size = px(UI_FONT_SIZE);
         theme.mono_font_size = px(EDITOR_FONT_SIZE);
         theme.radius = px(RADIUS);

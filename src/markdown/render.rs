@@ -1339,7 +1339,7 @@ fn math_source_text(
         .justify_center()
         .py(px(2.0))
         .text_size(px(z(MARKDOWN_CODE_FONT_SIZE)))
-        .font_family(FONT_FAMILY_MONO)
+        .font_family(crate::shell::mono_family())
         .line_height(px(z(MARKDOWN_CODE_LINE_HEIGHT_PX)))
         .text_color(color)
         .cursor_text()
@@ -1394,7 +1394,7 @@ fn render_code_text(
     div()
         .w_full()
         .text_size(px(z(MARKDOWN_CODE_FONT_SIZE)))
-        .font_family(FONT_FAMILY_MONO)
+        .font_family(crate::shell::mono_family())
         .line_height(px(z(MARKDOWN_CODE_LINE_HEIGHT_PX)))
         .text_color(palette.prose)
         .child(styled)
@@ -1404,7 +1404,7 @@ fn render_code_text(
 fn code_runs(data: &CodeData, palette: &'static Palette, cx: &App) -> Vec<TextRun> {
     let text = &data.text;
     let base_font = Font {
-        family: FONT_FAMILY_MONO.into(),
+        family: crate::shell::mono_family().into(),
         features: Default::default(),
         fallbacks: None,
         weight: FontWeight::NORMAL,
@@ -2160,7 +2160,7 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column - z(MARKDOWN_CODE_PADDING_X) * 2.0),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2174,7 +2174,7 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column - z(MARKDOWN_CODE_PADDING_X) * 2.0),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2188,7 +2188,7 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column - z(MARKDOWN_CODE_PADDING_X) * 2.0),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2204,7 +2204,7 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column - z(MARKDOWN_CODE_PADDING_X) * 2.0),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2286,7 +2286,7 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column - z(MARKDOWN_CODE_PADDING_X) * 2.0),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2445,7 +2445,7 @@ fn render_quote_active_body(
                     (column - levels as f32 * per_level - z(MARKDOWN_CODE_PADDING_X) * 2.0)
                         .max(1.0),
                 ),
-                FONT_FAMILY_MONO,
+                crate::shell::mono_family(),
                 z(MARKDOWN_CODE_FONT_SIZE),
                 z(MARKDOWN_CODE_LINE_HEIGHT_PX),
                 FONT_WEIGHT_REGULAR,
@@ -2750,7 +2750,7 @@ pub(crate) fn build_doc_text_runs_with_find(
         // 渲染态行内代码用等宽字体 + inline_code_bg；活动块编辑器受 kit 高亮器
         // 限制仍是 UI 字体（已知差异）。链接展开的地址片段同为等宽。
         let family: SharedString = if style.url || style.code {
-            FONT_FAMILY_MONO.into()
+            crate::shell::mono_family().into()
         } else {
             FONT_FAMILY_UI.into()
         };

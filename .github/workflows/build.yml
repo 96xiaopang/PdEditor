@@ -1,0 +1,330 @@
+# 四平台构建：macOS（arm64 / x64）、Windows x64、Linux x64。
+# 产物以 zip / tar.gz 上传为 Artifact（保留 14 天），每个平台附一次非阻塞的启动冒烟。
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支的新推送取消仍在跑的旧运行。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS (${{ matrix.target }})
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            artifact: PdEditor-macOS-arm64
+          - target: x86_64-apple-darwin
+            artifact: PdEditor-macOS-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Check rustc >= 1.100
+        shell: bash
+        run: |
+          rustc --version
+          version=$(rustc --version | sed 's/rustc //; s/ .*//')
+          major=${version%%.*}
+          rest=${version#*.}
+          minor=${rest%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 100 ]; }; then
+            echo "::error::rustc $version is older than the required 1.100"
+            exit 1
+          fi
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (release)
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Assemble .app bundle and zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          mkdir -p "PdEditor.app/Contents/MacOS" "PdEditor.app/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/pd-editor" PdEditor.app/Contents/MacOS/pd-editor
+          cat > PdEditor.app/Contents/Info.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>PdEditor</string>
+            <key>CFBundleDisplayName</key><string>PdEditor</string>
+            <key>CFBundleIdentifier</key><string>com.pdeditor.app</string>
+            <key>CFBundleExecutable</key><string>pd-editor</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${version}</string>
+            <key>CFBundleVersion</key><string>${version}</string>
+            <key>LSMinimumSystemVersion</key><string>10.15</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          ditto -c -k --sequesterRsrc --keepParent PdEditor.app "${{ matrix.artifact }}.zip"
+
+      # 冒烟：启动 10 秒后进程仍在即视为通过；失败不影响产物上传。
+      # arm64 包直接跑；Intel 包优先尝试 Rosetta（跑不起来只记录，不阻塞）。
+      - name: Smoke test (arm64 binary)
+        if: matrix.target == 'aarch64-apple-darwin'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          rm -rf /tmp/pd-editor-smoke-settings
+          bin="PdEditor.app/Contents/MacOS/pd-editor"
+          PD_EDITOR_SETTINGS_DIR=/tmp/pd-editor-smoke-settings "$bin" > /tmp/pd-editor-smoke.out 2> /tmp/pd-editor-smoke.err &
+          pid=$!
+          sleep 10
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "smoke: process alive after 10s"
+            kill "$pid" || true
+          else
+            wait "$pid"; code=$?
+            echo "::warning::smoke: process exited with code $code"
+            tail -50 /tmp/pd-editor-smoke.err || true
+            exit 1
+          fi
+
+      - name: Smoke test (x64 binary via Rosetta)
+        if: matrix.target == 'x86_64-apple-darwin'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          rm -rf /tmp/pd-editor-smoke-settings
+          bin="PdEditor.app/Contents/MacOS/pd-editor"
+          PD_EDITOR_SETTINGS_DIR=/tmp/pd-editor-smoke-settings arch -x86_64 "$bin" > /tmp/pd-editor-smoke.out 2> /tmp/pd-editor-smoke.err &
+          pid=$!
+          sleep 10
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "smoke: process alive after 10s under Rosetta"
+            kill "$pid" || true
+          else
+            wait "$pid" || true
+            echo "::warning::smoke: x64 binary did not stay alive (Rosetta unavailable or crashed)"
+            tail -50 /tmp/pd-editor-smoke.err || true
+            exit 1
+          fi
+
+      - name: Upload smoke stderr on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-smoke-stderr
+          path: /tmp/pd-editor-smoke.err
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+          retention-days: 14
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Check rustc >= 1.100
+        shell: pwsh
+        run: |
+          rustc --version
+          $version = (rustc --version) -replace '^rustc ', '' -replace ' .*', ''
+          $parts = $version.Split('.')
+          if ([int]$parts[0] -lt 1 -or ([int]$parts[0] -eq 1 -and [int]$parts[1] -lt 100)) {
+            Write-Error "rustc $version is older than the required 1.100"
+            exit 1
+          }
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+
+      - name: Build (release)
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      # 确认二进制只依赖 Windows 自带 DLL（无需要另行安装的运行库）。
+      - name: List DLL dependencies
+        shell: pwsh
+        run: |
+          $exe = "target\x86_64-pc-windows-msvc\release\pd-editor.exe"
+          if (Get-Command dumpbin -ErrorAction SilentlyContinue) {
+            dumpbin /dependents $exe
+          } elseif (Get-Command llvm-objdump -ErrorAction SilentlyContinue) {
+            llvm-objdump -x $exe | Select-String -Pattern "DLL Name"
+          } else {
+            Write-Host "no dumpbin / llvm-objdump on PATH; skipping"
+          }
+
+      # 冒烟：启动 10 秒后进程仍在即视为通过；失败不影响产物上传。
+      - name: Smoke test
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\pd-editor-smoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $errlog = "$dir\stderr.log"
+          $p = Start-Process -FilePath "target\x86_64-pc-windows-msvc\release\pd-editor.exe" -PassThru -RedirectStandardError $errlog
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            Write-Warning "smoke: process exited with code $($p.ExitCode)"
+            Get-Content $errlog | Select-Object -First 50
+            exit 1
+          } else {
+            Write-Host "smoke: process alive after 10s"
+            Stop-Process -Id $p.Id -Force
+          }
+
+      - name: Upload smoke stderr on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PdEditor-windows-x64-smoke-stderr
+          path: ${{ runner.temp }}/pd-editor-smoke/stderr.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          Copy-Item "target\x86_64-pc-windows-msvc\release\pd-editor.exe" .
+          Compress-Archive -Path pd-editor.exe -DestinationPath PdEditor-windows-x64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PdEditor-windows-x64
+          path: PdEditor-windows-x64.zip
+          retention-days: 14
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev \
+            mesa-vulkan-drivers xvfb
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Check rustc >= 1.100
+        run: |
+          rustc --version
+          version=$(rustc --version | sed 's/rustc //; s/ .*//')
+          major=${version%%.*}
+          rest=${version#*.}
+          minor=${rest%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 100 ]; }; then
+            echo "::error::rustc $version is older than the required 1.100"
+            exit 1
+          fi
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-gnu
+
+      - name: Build (release)
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+
+      - name: Assemble tar.gz
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          cp target/x86_64-unknown-linux-gnu/release/pd-editor pkg/pd-editor
+          cat > pkg/PdEditor.desktop <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=PdEditor
+          GenericName=Markdown Editor
+          Comment=所见即所得的 Markdown 编辑器
+          Exec=pd-editor
+          Icon=pd-editor
+          Terminal=false
+          Categories=Development;TextEditor;Utility;
+          MimeType=text/markdown;text/x-markdown;
+          DESKTOP
+          tar -czf PdEditor-linux-x64.tar.gz -C pkg .
+
+      # 冒烟：xvfb + 软件 Vulkan（lavapipe）起真窗口；失败不影响产物上传。
+      - name: Smoke test
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          rm -rf /tmp/pd-editor-smoke-settings
+          bin="target/x86_64-unknown-linux-gnu/release/pd-editor"
+          xvfb-run -a env PD_EDITOR_SETTINGS_DIR=/tmp/pd-editor-smoke-settings "$bin" \
+            > /tmp/pd-editor-smoke.out 2> /tmp/pd-editor-smoke.err &
+          pid=$!
+          sleep 10
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "smoke: process alive after 10s"
+            kill "$pid" || true
+          else
+            wait "$pid"; code=$?
+            echo "::warning::smoke: process exited with code $code"
+            tail -50 /tmp/pd-editor-smoke.err || true
+            exit 1
+          fi
+
+      - name: Upload smoke stderr on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PdEditor-linux-x64-smoke-stderr
+          path: /tmp/pd-editor-smoke.err
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PdEditor-linux-x64
+          path: PdEditor-linux-x64.tar.gz
+          retention-days: 14

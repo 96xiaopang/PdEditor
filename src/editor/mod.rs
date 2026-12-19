@@ -21,7 +21,7 @@ use crate::editor::markdown_view::{
     DocStats, FormatCommand, FormatStatus, MarkdownView, OutlineItem, ParagraphCommand,
     ParagraphStatus,
 };
-use crate::shell::{EDITOR_FONT_SIZE, EDITOR_LINE_HEIGHT, FONT_FAMILY_MONO, z};
+use crate::shell::{EDITOR_FONT_SIZE, EDITOR_LINE_HEIGHT, z};
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ impl EditorHandle {
             .p_0()
             .w_full()
             .h(relative(1.))
-            .font_family(FONT_FAMILY_MONO)
+            .font_family(crate::shell::mono_family())
             .text_size(px(z(EDITOR_FONT_SIZE)))
             .line_height(px(z(EDITOR_LINE_HEIGHT)))
             .gutter_style(

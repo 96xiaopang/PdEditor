@@ -296,7 +296,7 @@ fn collect_shortcut_rows(
     }
 }
 
-/// 不进菜单的编辑器按键（Markdown 所见即所得）。
+/// 不进菜单的编辑器按键（Markdown 所见即所得）；含 ⌘ 的行按平台替换修饰键显示。
 const EDITOR_KEY_ROWS: &[(&str, &str)] = &[
     ("Enter", "拆分段落 / 列表新增一项 / 表格下一行"),
     ("⇧Enter", "块内硬换行 / 表格单元格内换行"),
@@ -304,9 +304,22 @@ const EDITOR_KEY_ROWS: &[(&str, &str)] = &[
     ("Tab / ⇧Tab", "列表项缩进 / 反缩进；表格下一格 / 上一格"),
     ("↑ ↓ ← →", "块间移动光标（多行块首末行跳出）"),
     ("Esc", "跳出表格，落到表格后的块"),
-    ("⌘ + 点击链接", "在默认浏览器打开链接"),
+    ("MOD + 点击链接", "在默认浏览器打开链接"),
     ("点击段落", "激活该块并把光标落到点击处"),
 ];
+
+/// 编辑器按键行的显示文本：非 mac 把 MOD 占位换成 Ctrl。
+fn editor_key_display(keys: &str, mac: bool) -> String {
+    if keys == "MOD + 点击链接" {
+        if mac {
+            "⌘ + 点击链接".to_string()
+        } else {
+            "Ctrl + 点击链接".to_string()
+        }
+    } else {
+        keys.to_string()
+    }
+}
 
 /// 快捷键页数据：第一组来自 `native_menus()`（真实菜单的同一份数据），
 /// 第二组是常量表里的编辑器按键。
@@ -319,7 +332,7 @@ pub(crate) fn shortcut_groups(mac: bool) -> Vec<ShortcutGroup> {
     let editor_rows = EDITOR_KEY_ROWS
         .iter()
         .map(|(keys, label)| ShortcutRow {
-            keys: (*keys).to_string(),
+            keys: editor_key_display(keys, mac),
             label: (*label).to_string(),
         })
         .collect();

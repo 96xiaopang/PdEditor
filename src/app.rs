@@ -20,6 +20,8 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::base::TestSupportExt as _;
@@ -396,6 +398,13 @@ pub(crate) fn app_window_options(bounds: WindowBounds) -> WindowOptions {
             )),
         }),
         app_owns_titlebar_drag: true,
+        // Linux 请求客户端装饰：标题栏与窗口按钮由我们绘制；
+        // 无合成器的 X11 上 gpui 会自动回退服务器装饰。其余平台忽略此字段。
+        window_decorations: if cfg!(target_os = "linux") {
+            Some(WindowDecorations::Client)
+        } else {
+            None
+        },
         // 主题圆形动画约 700ms，不希望窗口未处于 key 状态时被 30fps 节流。
         inactive_frame_interval: None,
         window_min_size: Some(size(
@@ -647,6 +656,10 @@ pub struct Workbench {
     prefs: Option<PrefsState>,
     /// 偏好设置按键拦截器（浮层打开时接管全部按键，必须最先注册）。
     _prefs_interceptor: Option<Subscription>,
+    /// 非 mac 的应用内菜单栏（AppMenuBar 渲染在标题栏里）；macOS 用原生菜单栏，
+    /// 该字段不编译。
+    #[cfg(not(target_os = "macos"))]
+    menu_bar: Option<Entity<AppMenuBar>>,
     /// 「启动时显示侧边栏」的覆盖值：偏好设置开关写入（只影响下次启动，
     /// 不改变当前窗口）；其余路径（⇧⌘L、面板切换、程序化打开）保持既有行为，
     /// 设置跟随当前侧边栏状态。
@@ -781,6 +794,8 @@ impl Workbench {
             prefs: None,
             _prefs_interceptor: Some(prefs_interceptor),
             sidebar_visible_override: None,
+            #[cfg(not(target_os = "macos"))]
+            menu_bar: None,
         };
 
         cx.observe_window_bounds(window, |this, window, _cx| {
@@ -1039,6 +1054,20 @@ impl Workbench {
                 menu_state.windows.len()
             );
             cx.set_menus(build_gpui_menus(&menu_state));
+            // 非 mac 的平台后端只把菜单存进内存、不渲染：同一份菜单数据同步给
+            // gpui-base 的 GlobalState，标题栏里的 AppMenuBar 从这里读取并重建。
+            #[cfg(not(target_os = "macos"))]
+            {
+                use gpui_kit::component::GlobalState as ComponentGlobalState;
+                let owned: Vec<gpui_kit::OwnedMenu> = build_gpui_menus(&menu_state)
+                    .into_iter()
+                    .map(|menu| menu.owned())
+                    .collect();
+                ComponentGlobalState::global_mut(cx).set_app_menus(owned);
+                if let Some(menu_bar) = &self.menu_bar {
+                    menu_bar.update(cx, |bar, cx| bar.reload(cx));
+                }
+            }
         } else if changed {
             log::debug!(
                 "skip menu rebuild for background window {}",
@@ -2183,24 +2212,14 @@ impl Workbench {
         }
     }
 
-    fn open_with_default_app(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match std::process::Command::new("open").arg(path).spawn() {
-            Ok(_) => {}
-            Err(err) => window.push_notification(
-                Notification::error(format!("无法用默认应用打开：{err}")).title("打开失败"),
-                cx,
-            ),
-        }
+    fn open_with_default_app(&mut self, path: &Path, _window: &mut Window, cx: &mut Context<Self>) {
+        // gpui 的跨平台实现：Windows 走 shell 打开、Linux 走 xdg-open。
+        cx.open_with_system(path);
     }
 
-    fn reveal_in_finder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match std::process::Command::new("open").arg("-R").arg(path).spawn() {
-            Ok(_) => {}
-            Err(err) => window.push_notification(
-                Notification::error(format!("无法在 Finder 中显示：{err}")).title("打开失败"),
-                cx,
-            ),
-        }
+    fn reveal_in_finder(&mut self, path: &Path, _window: &mut Window, cx: &mut Context<Self>) {
+        // gpui 的跨平台实现：macOS Finder 高亮、Windows 资源管理器高亮、Linux xdg-open。
+        cx.reveal_path(path);
     }
 
     /// 展开从工作区根到 `dir`（含 `dir` 本身）的目录链。
@@ -4168,7 +4187,7 @@ impl Workbench {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .font_family(crate::shell::FONT_FAMILY_MONO)
+                            .font_family(crate::shell::mono_family())
                             .text_color(palette.fg)
                             .child(value),
                     )
@@ -4481,7 +4500,9 @@ impl Workbench {
     /// 导出当前文档为 PDF（仅 macOS）：系统 WebKit 离屏渲染导出 HTML 后按 A4 分页落盘。
     /// 编辑器状态不受影响；进行中时忽略再次触发。
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn export_active_pdf(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    pub(crate) fn export_active_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notify_macos_only(window, cx);
+    }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn export_active_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4606,7 +4627,9 @@ impl Workbench {
     /// 测试钩子（PD_EDITOR_TEST_PRINT_PATH）走同一构造，只是不显示面板、保存到指定路径。
     /// 进行中时忽略再次触发；编辑器状态不受影响。
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn print_active(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    pub(crate) fn print_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notify_macos_only(window, cx);
+    }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn print_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4707,7 +4730,19 @@ impl Workbench {
     /// 总高超过单张上限（16384 输出像素）时按块边界拆成多张。进行中时忽略再次触发，
     /// 编辑器光标与撤销栈不受影响。
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn export_active_image(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    pub(crate) fn export_active_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notify_macos_only(window, cx);
+    }
+
+    /// 非 mac 平台上触发 macOS 专有功能（导出 PDF / 图片、打印）时的统一提示。
+    /// 菜单项已置灰，这条提示覆盖快捷键等仍可触发的路径。
+    #[cfg(not(target_os = "macos"))]
+    fn notify_macos_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::info("该功能目前仅在 macOS 上提供").title("暂不支持"),
+            cx,
+        );
+    }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn export_active_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7431,6 +7466,16 @@ impl Workbench {
         }
     }
 
+    /// 非 mac 自绘关闭按钮（Linux 点击路径；Windows 的关闭钮由系统
+    /// HTCLOSE 命中测试转发到 on_should_close，不经过这里）：
+    /// 与 macOS 红绿灯 / 系统关窗请求完全同一流程（未保存对话框 → 写会话 → 关窗）。
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn handle_close_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_window_should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     pub(crate) fn show_unsaved_dialog(
         &mut self,
         doc_id: u64,
@@ -8272,20 +8317,7 @@ fn is_cross_device(err: &std::io::Error) -> bool {
 }
 
 fn clipboard_timestamp() -> String {
-    std::process::Command::new("date")
-        .arg("+%Y%m%d-%H%M%S")
-        .output()
-        .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_secs())
-                .unwrap_or(0);
-            format!("{secs}")
-        })
+    crate::timefmt::timestamp()
 }
 
 fn explorer_shortcut_action(action: MenuAction) -> Option<Box<dyn Action>> {    match action {
@@ -8552,7 +8584,7 @@ impl Workbench {
                 div()
                     .min_w(px(52.))
                     .text_center()
-                    .font_family(crate::shell::FONT_FAMILY_MONO)
+                    .font_family(crate::shell::mono_family())
                     .text_size(px(12.))
                     .text_color(palette.fg)
                     .child(zoom_pct),
@@ -8772,7 +8804,7 @@ impl Workbench {
                     .child("示例：笔记.md →")
                     .child(
                         div()
-                            .font_family(crate::shell::FONT_FAMILY_MONO)
+                            .font_family(crate::shell::mono_family())
                             .text_size(px(11.))
                             .px(px(4.))
                             .py(px(1.))
@@ -8849,7 +8881,7 @@ impl Workbench {
                             .min_w(px(0.))
                             .flex_shrink(1.0)
                             .truncate()
-                            .font_family(crate::shell::FONT_FAMILY_MONO)
+                            .font_family(crate::shell::mono_family())
                             .text_size(px(11.))
                             .text_color(if pandoc_info.is_some() {
                                 palette.fg_secondary
@@ -8901,7 +8933,7 @@ impl Workbench {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(crate::shell::FONT_FAMILY_MONO)
+                            .font_family(crate::shell::mono_family())
                             .text_size(px(11.))
                             .px(px(4.))
                             .py(px(1.))
@@ -8919,7 +8951,7 @@ impl Workbench {
                             .min_w(px(0.))
                             .flex_1()
                             .truncate()
-                            .font_family(crate::shell::FONT_FAMILY_MONO)
+                            .font_family(crate::shell::mono_family())
                             .text_size(px(11.))
                             .text_color(palette.fg_muted)
                             .child(entry.command.clone()),
@@ -9104,7 +9136,7 @@ impl Workbench {
                             )
                             .child(
                                 div()
-                                    .font_family(crate::shell::FONT_FAMILY_MONO)
+                                    .font_family(crate::shell::mono_family())
                                     .text_size(px(11.))
                                     .px(px(6.))
                                     .py(px(2.))
@@ -9138,7 +9170,7 @@ impl Workbench {
                 .min_w(px(0.))
                 .flex_shrink(1.0)
                 .truncate()
-                .font_family(crate::shell::FONT_FAMILY_MONO)
+                .font_family(crate::shell::mono_family())
                 .text_size(px(11.))
                 .text_color(palette.fg_secondary)
                 .child(
@@ -9153,7 +9185,7 @@ impl Workbench {
                 .when_some(path, |el, path| {
                     el.child(
                         Button::new(id)
-                            .label("在 Finder 中显示")
+                            .label(crate::menus::reveal_target_label())
                             .small()
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.reveal_in_finder(&path, window, cx);
@@ -9496,11 +9528,35 @@ impl Render for Workbench {
                 self.outline_scroll.scroll_to_reveal_item(index);
             }
         }
+        // 非 mac：标题栏内的 AppMenuBar 实体（首次渲染时创建）与 Linux 关闭按钮
+        // 的回调（与系统关窗请求同一流程）。
+        #[cfg(not(target_os = "macos"))]
+        let (title_menu_bar, title_on_close) = {
+            let menu_bar = self
+                .menu_bar
+                .get_or_insert_with(|| AppMenuBar::new(cx))
+                .clone();
+            let weak = cx.entity().downgrade();
+            let on_close = Box::new(
+                move |_event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = weak.update(cx, |this, cx| this.handle_close_button(window, cx));
+                },
+            ) as title_bar::CloseWindowCallback;
+            (Some(menu_bar), on_close)
+        };
+        #[cfg(target_os = "macos")]
+        let (title_menu_bar, title_on_close) = (
+            None,
+            Box::new(|_: &ClickEvent, _: &mut Window, _: &mut App| {})
+                as title_bar::CloseWindowCallback,
+        );
         let title_el = title_bar::render(
             palette,
             doc_title
                 .as_ref()
                 .map(|(name, dirty)| (name.as_str(), *dirty)),
+            title_menu_bar,
+            title_on_close,
         )
         .into_any_element();
         let activity_el = activity_bar::render(

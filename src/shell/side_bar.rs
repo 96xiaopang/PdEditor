@@ -504,7 +504,7 @@ pub fn render_search(
                                                 .w(px(SEARCH_LINE_NO_WIDTH))
                                                 .flex_shrink_0()
                                                 .text_right()
-                                                .font_family(crate::shell::FONT_FAMILY_MONO)
+                                                .font_family(crate::shell::mono_family())
                                                 .text_size(px(11.0))
                                                 .text_color(palette.fg_muted)
                                                 .child(line_no),
