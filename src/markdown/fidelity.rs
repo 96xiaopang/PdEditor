@@ -722,7 +722,7 @@ fn is_escape_only_addition(old: &str, new: &str) -> bool {
         match (new_iter.peek().copied(), old_iter.peek()) {
             (None, None) => return true,
             (None, Some(_)) | (Some(_), None) => return false,
-            (Some(nch), Some((&(_, och)))) => {
+            (Some(nch), Some(&(_, och))) => {
                 if nch == och {
                     new_iter.next();
                     old_iter.next();
@@ -732,7 +732,7 @@ fn is_escape_only_addition(old: &str, new: &str) -> bool {
                 if nch == '\\' {
                     new_iter.next();
                     match (new_iter.peek().copied(), old_iter.peek()) {
-                        (Some(nnext), Some((&(_, onext)))) if nnext == onext => {
+                        (Some(nnext), Some(&(_, onext))) if nnext == onext => {
                             if matches!(onext, '$' | '=') {
                                 continue; // 跳过 new 的转义反斜杠，与 old 对齐
                             }
