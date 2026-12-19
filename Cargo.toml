@@ -1,0 +1,101 @@
+[package]
+name = "pd-editor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "PdEditor — 使用 Rust + gpui-kit 构建的 Markdown 所见即所得编辑器"
+repository = "https://github.com/96xiaopang/PdEditor"
+keywords = ["markdown", "wysiwyg", "editor", "gpui", "rust"]
+categories = ["text-editors"]
+license = "PolyForm-Noncommercial-1.0.0"
+
+[dependencies]
+# test-support 让 Window::render_to_image 在非测试构建中也可用，主题圆形扩散动画依赖它做快照；
+# driver 用于本地通过 GPUI_KIT_DRIVER 进行截图与交互验证。
+gpui-kit = { version = "1.0.0", features = ["test-support", "driver", "syntect"] }
+image = "0.25"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+notify = "9"
+async-channel = "2"
+# 删除只移入系统废纸篓，绝不直接永久删除。
+trash = "5.4.2"
+pulldown-cmark = "0.13.6"
+# 跨文件搜索的匹配引擎（依赖树里已有同一版本）。
+regex = "1.13"
+# 表格 `to_source` 的显示宽度对齐（CJK/全角按 2 列计）。
+unicode-width = "0.2"
+# 与 gpui-kit 的 syntect 高亮器使用同一版本与语法集，代码块配色与纯文本编辑器一致。
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+
+# 导出 PDF：离屏 WKWebView 渲染 + NSPrintOperation 落盘（仅 macOS 编译）。
+# 版本与 gpui 平台层的 objc2 0.6 系一致，复用依赖树里已有的 objc2 / objc2-foundation 主版本。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSData",
+    "NSString",
+    "NSURL",
+    "NSDictionary",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSBitmapImageRep",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSPDFImageRep",
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "NSResponder",
+    "NSView",
+    "objc2-core-foundation",
+] }
+# 旧版 WebKit1（进程内排版）：WKWebView 离屏打印分页不收敛，见 src/export/pdf.rs。
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WebView",
+    "WebFrame",
+    "WebFrameView",
+    "WebDocument",
+] }
+
+# 自身代码开 opt-level = 1：快照的 RGBA→BGRA 逐像素转换在 0 优化下要近 200ms；
+# 依赖（GPUI 等）在 debug 下未优化时布局/文本/渲染都很慢，给到 3。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package.gpui]
+opt-level = 3
+
+[profile.dev.package.gpui_platform]
+opt-level = 3
+
+[profile.dev.package.gpui_platform_macos]
+opt-level = 3
+
+[profile.dev.package.gpui_platform_apple]
+opt-level = 3
+
+[profile.dev.package.gpui-base]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3

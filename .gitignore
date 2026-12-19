@@ -1,0 +1,11 @@
+# 构建产物
+/target
+
+# 系统与编辑器私有文件
+.DS_Store
+*.bak
+.idea/
+.vscode/
+
+# Rust 常见中间文件
+*.rs.bk
