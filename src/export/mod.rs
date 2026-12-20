@@ -245,7 +245,15 @@ pub fn export_css(palette: &Palette) -> String {
             format!("{rounded:.1}")
         }
     };
-    let base_px = s(crate::shell::markdown_base_size());
+    // 正文基础字号已是主题值（markdown_base_size），不再乘字号系数。
+    let base_px = {
+        let base = crate::shell::markdown_base_size();
+        if (base - base.trunc()).abs() < f32::EPSILON {
+            format!("{}", base as i64)
+        } else {
+            format!("{base:.1}")
+        }
+    };
     let line_mult = format!("{}", theme_line_height());
     let content_width = format!("{}px", theme_content_width() as i64);
     let h1_size = s(30.0);

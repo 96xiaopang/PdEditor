@@ -9941,6 +9941,7 @@ impl Workbench {
         rows.push(
             self.render_prefs_theme_row(
                 builtin_id,
+                theme::custom::BUILTIN_ID,
                 0,
                 "内置",
                 builtin_selected,
@@ -9958,9 +9959,11 @@ impl Workbench {
             }
             let index = index_offset;
             index_offset += 1;
+            let theme_id: &'static str = Box::leak(entry.id.clone().into_boxed_str());
             rows.push(
                 self.render_prefs_theme_row(
-                    Box::leak(format!("prefs-theme-{}-{index}", entry.id).into_boxed_str()),
+                    Box::leak(format!("prefs-theme-{index}-{}", entry.id).into_boxed_str()),
+                    theme_id,
                     index,
                     &entry.name,
                     selected_id == entry.id,
@@ -9994,6 +9997,7 @@ impl Workbench {
     fn render_prefs_theme_row(
         &self,
         id: &'static str,
+        theme_id: &'static str,
         index: usize,
         name: &str,
         selected: bool,
@@ -10029,7 +10033,7 @@ impl Workbench {
             .hover(|style| style.bg(palette.hover_bg))
             .aria_label(format!("主题{}（{}）", name, if dark { "深色" } else { "浅色" }))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.prefs_select_theme(dark, id, cx);
+                this.prefs_select_theme(dark, theme_id, cx);
             }))
             .test_support();
         row = row.child(
