@@ -34,9 +34,125 @@ const MONO_FAMILY_CANDIDATES: &[&str] = if cfg!(target_os = "macos") {
 
 static MONO_FAMILY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
+// ---- 自定义主题的字体与排版覆盖 ----
+//
+// 主题文件（docs/THEMES.md）可以指定界面 / 代码 / 正文字族与正文基础字号、
+// 行高、列宽。覆盖值存这里，取值函数在未设置时与常量逐位一致——不装主题
+// 文件时渲染结果与旧版逐像素相同。字体族在应用前已经过「已安装」校验。
+
+/// 字体族探测的「必然缺失」哨兵字族。
+const MISSING_FONT_SENTINEL: &str = "pd-editor-font-that-is-not-installed";
+
 /// 当前等宽字族；`resolve_fonts` 之前（测试等场景）返回候选里的第一个。
 pub fn mono_family() -> &'static str {
+    if let Some(custom) = theme_fonts().mono_family {
+        return custom;
+    }
     MONO_FAMILY.get().copied().unwrap_or(MONO_FAMILY_CANDIDATES[0])
+}
+
+/// 界面字族（标题栏 / 侧边栏 / 偏好设置等自绘界面）。
+pub fn ui_family() -> &'static str {
+    theme_fonts().ui_family.unwrap_or(FONT_FAMILY_UI)
+}
+
+/// Markdown 正文字族（默认跟随界面字族）。
+pub fn markdown_family() -> &'static str {
+    theme_fonts().markdown_family.unwrap_or_else(ui_family)
+}
+
+/// 字体族是否已安装：解析结果与「必然缺失的字族」不同即视为已安装
+/// （与 `resolve_fonts` 的探测方式一致）。
+pub fn font_family_installed(cx: &gpui_kit::App, family: &str) -> bool {
+    let text_system = cx.text_system();
+    let missing = text_system.resolve_font(&gpui_kit::font(MISSING_FONT_SENTINEL));
+    text_system.resolve_font(&gpui_kit::font(family)) != missing
+}
+
+/// 主题字体覆盖值（`None` / 0 = 未设置，取值函数回退常量默认值）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThemeFontOverrides {
+    pub ui_family: Option<&'static str>,
+    pub mono_family: Option<&'static str>,
+    pub markdown_family: Option<&'static str>,
+    /// 正文基础字号 px（0 = 未设置；默认 MARKDOWN_PROSE_FONT_SIZE）。
+    pub base_size: f32,
+    /// 正文行高倍数（0 = 未设置；默认 MARKDOWN_PROSE_LINE_HEIGHT）。
+    pub line_height: f32,
+    /// 正文列宽 px（0 = 未设置；默认 MARKDOWN_CONTENT_MAX_WIDTH）。
+    pub content_width: f32,
+}
+
+static THEME_FONTS: std::sync::RwLock<ThemeFontOverrides> = std::sync::RwLock::new({
+    ThemeFontOverrides {
+        ui_family: None,
+        mono_family: None,
+        markdown_family: None,
+        base_size: 0.0,
+        line_height: 0.0,
+        content_width: 0.0,
+    }
+});
+
+fn theme_fonts() -> ThemeFontOverrides {
+    *THEME_FONTS.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 应用主题字体覆盖（`None` / 0 表示该字段用内置默认）。只在主题应用 / 切换时调用。
+pub fn set_theme_fonts(overrides: ThemeFontOverrides) {
+    *THEME_FONTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = overrides;
+}
+
+/// 主题正文字号：正文基础字号（px，未设置时为内置默认）。
+pub fn markdown_base_size() -> f32 {
+    let set = theme_fonts().base_size;
+    if set > 0.0 {
+        set
+    } else {
+        MARKDOWN_PROSE_FONT_SIZE
+    }
+}
+
+/// 其余 Markdown 排版常量随正文字号等比缩放的系数（未设置主题字号时为 1.0）。
+/// `/ 16` 对 f32 是精确的（2 的幂），默认路径不引入任何浮点误差。
+pub fn markdown_scale() -> f32 {
+    let scale = markdown_base_size() / MARKDOWN_PROSE_FONT_SIZE;
+    if scale == 1.0 {
+        1.0
+    } else {
+        scale
+    }
+}
+
+/// 主题正文行高倍数（未设置时为内置默认 1.7）。
+pub fn theme_line_height() -> f32 {
+    let set = theme_fonts().line_height;
+    if set > 0.0 {
+        set
+    } else {
+        MARKDOWN_PROSE_LINE_HEIGHT
+    }
+}
+
+/// 主题正文列宽 px（未设置时为内置默认；不含编辑器缩放）。
+pub fn theme_content_width() -> f32 {
+    let set = theme_fonts().content_width;
+    if set > 0.0 {
+        set
+    } else {
+        MARKDOWN_CONTENT_MAX_WIDTH
+    }
+}
+
+/// 正文行高（px）：主题字号 × 主题行高倍数 × 编辑器缩放。
+/// 默认值下与旧版 `z(MARKDOWN_PROSE_LINE_HEIGHT_PX)` 逐位一致。
+pub fn prose_line_height_px() -> f32 {
+    markdown_base_size() * theme_line_height() * editor_zoom()
+}
+
+/// 正文内容列宽（px，含编辑器缩放；默认与旧版 `z(MARKDOWN_CONTENT_MAX_WIDTH)` 一致）。
+pub fn content_width_px() -> f32 {
+    theme_content_width() * editor_zoom()
 }
 
 /// 启动时探测等宽字族：逐个候选向文本系统解析，解析结果与「必然缺失的字族」
@@ -44,8 +160,7 @@ pub fn mono_family() -> &'static str {
 pub fn resolve_fonts(cx: &gpui_kit::App) {
     MONO_FAMILY.get_or_init(|| {
         let text_system = cx.text_system();
-        let missing = text_system
-            .resolve_font(&gpui_kit::font("pd-editor-font-that-is-not-installed"));
+        let missing = text_system.resolve_font(&gpui_kit::font(MISSING_FONT_SENTINEL));
         MONO_FAMILY_CANDIDATES
             .iter()
             .copied()
@@ -223,8 +338,7 @@ pub const MARKDOWN_BOTTOM_PADDING: f32 = 120.0;
 /// 正文：16px / 行高 1.7。
 pub const MARKDOWN_PROSE_FONT_SIZE: f32 = 16.0;
 pub const MARKDOWN_PROSE_LINE_HEIGHT: f32 = 1.7;
-pub const MARKDOWN_PROSE_LINE_HEIGHT_PX: f32 =
-    MARKDOWN_PROSE_FONT_SIZE * MARKDOWN_PROSE_LINE_HEIGHT;
+/// 正文行高（px）由 `prose_line_height_px()` 计算（随主题字号 / 行高与缩放变化）。
 pub const MARKDOWN_PARAGRAPH_BOTTOM_MARGIN: f32 = 14.0;
 
 /// kit 编辑器软换行宽度固定减去的 RIGHT_MARGIN（gpui-base input element 常量 10px）。
@@ -368,11 +482,12 @@ pub fn set_editor_zoom(value: f32) {
     EDITOR_ZOOM.store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 把 Markdown 排版常量乘上当前缩放系数；缩放为 1.0 时与常量逐位一致。
+/// 把 Markdown 排版常量乘上当前缩放系数与主题字号系数（⇧⌘= 的缩放叠加在
+/// 主题 `base_size` 上）；两个系数都是 1.0 时与常量逐位一致。
 /// 注意保持这里的小数原值：gpui 文本布局按小数行高逐行累积定位，
 /// 活动块高度一侧已经用 `window.pixel_snap` 做了同一吸附
 /// （见 `active_height_with_content`），两边度量才逐像素一致；
 /// 在这里预先取整反而会让渲染态行距整体改变（27.2 → 27.5）。
 pub fn z(value: f32) -> f32 {
-    value * editor_zoom()
+    value * editor_zoom() * markdown_scale()
 }

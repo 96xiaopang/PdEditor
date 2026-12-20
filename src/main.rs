@@ -76,11 +76,11 @@ fn main() {
         gpui_kit::init(cx);
         // 等宽字族探测（Windows / Linux 上 Menlo 不存在，缺字族会让文本布局 panic）。
         shell::resolve_fonts(cx);
+        // 应用级共享状态先于主题注册：theme::init 读取设置里选中的主题。
+        cx.set_global(state::AppState::new(settings.clone()));
         theme::init(cx, initial_mode);
         // 公式转换的全局缓存（渲染与导出共用，见 markdown::math）。
         cx.set_global(crate::markdown::math::MathCache::default());
-        // 应用级共享状态：设置、快照索引、窗口注册表、退出队列（多窗口共享）。
-        cx.set_global(state::AppState::new(settings.clone()));
         bind_keys(cx);
         // 关闭窗口 = 退出：最后一个窗口关闭时结束进程（macOS 默认会留在后台），
         // 退出前由 Workbench 的关窗 / 退出路径写好会话。

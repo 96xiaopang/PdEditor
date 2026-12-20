@@ -1,8 +1,11 @@
 //! 主题状态与切换入口。
 //!
-//! 界面配色由本模块的 `LIGHT` / `DARK` 调色板唯一决定；gpui-kit 内置组件的
-//! 颜色只通过 `Theme::update` 对齐过来，不使用会重载默认主题的 `Theme::change`。
+//! 界面配色统一走 `palette(cx)`：返回当前模式生效的调色板（内置 `LIGHT` / `DARK`
+//! 或自定义主题合并后的成品）。其余代码不允许直接引用 `LIGHT` / `DARK` 取色
+//! （静态量只作为默认值来源与测试基准）。gpui-kit 内置组件的颜色只通过
+//! `Theme::update` 对齐过来，不使用会重载默认主题的 `Theme::change`。
 
+pub mod custom;
 pub mod palette;
 pub mod transition;
 
@@ -18,8 +21,8 @@ pub use palette::{DARK, LIGHT, Palette};
 pub use transition::ThemeTransition;
 
 use crate::shell::{
-    DIALOG_OVERLAY_OPACITY, EDITOR_FONT_SIZE, mono_family, FONT_FAMILY_UI, RADIUS, RADIUS_LG,
-    UI_FONT_SIZE,
+    self, DIALOG_OVERLAY_OPACITY, EDITOR_FONT_SIZE, mono_family, RADIUS, RADIUS_LG, UI_FONT_SIZE,
+    ui_family,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,11 +62,22 @@ impl ThemeMode {
 pub struct ThemeState {
     pub mode: ThemeMode,
     pub transition: Option<ThemeTransition>,
+    /// 自定义主题文件扫描结果（含解析警告）。
+    pub registry: Vec<Arc<custom::ThemeFile>>,
+    /// 浅色模式选中的主题 id（`"builtin"` 或文件名去扩展名）。
+    pub selected_light: String,
+    /// 深色模式选中的主题 id。
+    pub selected_dark: String,
+    /// 浅色模式生效的调色板（None = 内置 LIGHT）。
+    pub active_light: Option<&'static Palette>,
+    /// 深色模式生效的调色板（None = 内置 DARK）。
+    pub active_dark: Option<&'static Palette>,
 }
 
 impl Global for ThemeState {}
 
 /// 注册全局主题。`PD_EDITOR_THEME` 环境变量优先于设置文件里的默认模式。
+/// 依赖 `AppState`（设置）已注册与 `shell::resolve_fonts` 已执行。
 pub fn init(cx: &mut App, default_mode: ThemeMode) {
     let mode = match std::env::var("PD_EDITOR_THEME") {
         Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
@@ -76,19 +90,207 @@ pub fn init(cx: &mut App, default_mode: ThemeMode) {
         },
         Err(_) => default_mode,
     };
+    // 主题选择读自设置（gpui 测试环境没有 AppState 全局：回退内置）。
+    let (selected_light, selected_dark) = cx
+        .try_global::<crate::state::AppState>()
+        .map(|state| {
+            (
+                state.settings.theme_light.clone(),
+                state.settings.theme_dark.clone(),
+            )
+        })
+        .unwrap_or_else(|| {
+            (
+                custom::BUILTIN_ID.to_string(),
+                custom::BUILTIN_ID.to_string(),
+            )
+        });
     cx.set_global(ThemeState {
         mode,
         transition: None,
+        registry: Vec::new(),
+        selected_light,
+        selected_dark,
+        active_light: None,
+        active_dark: None,
     });
+    reload_registry(cx);
+    log::info!(
+        "theme init: mode={mode:?}, light={:?}, dark={:?}, custom themes={}",
+        cx.global::<ThemeState>().selected_light,
+        cx.global::<ThemeState>().selected_dark,
+        cx.global::<ThemeState>().registry.len()
+    );
+}
+
+/// 主题目录（`<设置目录>/themes`）。
+pub fn themes_dir(_cx: &App) -> Option<std::path::PathBuf> {
+    crate::settings::data_dir().map(|dir| dir.join("themes"))
+}
+
+/// 重新扫描主题目录并应用当前选择（启动与偏好设置「重新加载」共用）。
+/// 选中 id 已不存在时回退内置。
+pub fn reload_registry(cx: &mut App) {
+    let registry = match themes_dir(cx) {
+        Some(dir) => {
+            custom::scan_theme_dir(&dir, &|family| shell::font_family_installed(cx, family))
+        }
+        None => Vec::new(),
+    };
+    for theme in &registry {
+        for warning in &theme.warnings {
+            log::warn!("theme {:?} ({}): {warning}", theme.id, theme.file.display());
+        }
+    }
+    let registry: Vec<Arc<custom::ThemeFile>> =
+        registry.into_iter().map(Arc::new).collect();
+    let (selected_light, selected_dark) = {
+        let state = cx.global_mut::<ThemeState>();
+        state.registry = registry;
+        (state.selected_light.clone(), state.selected_dark.clone())
+    };
+    // 选中主题已被删除：回退内置。
+    if selected_light != custom::BUILTIN_ID && find_theme(cx, &selected_light).is_none() {
+        log::warn!("theme_light {selected_light:?} 不存在，回退内置主题");
+        cx.global_mut::<ThemeState>().selected_light = custom::BUILTIN_ID.to_string();
+    }
+    if selected_dark != custom::BUILTIN_ID && find_theme(cx, &selected_dark).is_none() {
+        log::warn!("theme_dark {selected_dark:?} 不存在，回退内置主题");
+        cx.global_mut::<ThemeState>().selected_dark = custom::BUILTIN_ID.to_string();
+    }
+    apply_selections(cx);
+    apply_fonts(cx);
     align_kit_theme(cx);
 }
 
-/// 当前模式对应的调色板。
-pub fn palette(cx: &App) -> &'static Palette {
-    match cx.global::<ThemeState>().mode {
-        ThemeMode::Light => &LIGHT,
-        ThemeMode::Dark => &DARK,
+/// 按 id 找自定义主题（注册表存放在全局里，主题 id 检索后以 Arc 共享）。
+pub fn find_theme(cx: &App, id: &str) -> Option<Arc<custom::ThemeFile>> {
+    let state = cx.global::<ThemeState>();
+    state
+        .registry
+        .iter()
+        .find(|theme| theme.id == id)
+        .cloned()
+}
+
+/// 当前模式选中的自定义主题（builtin / 未找到 / 外观不匹配时 None）。
+pub fn selected_theme(cx: &App, dark: bool) -> Option<Arc<custom::ThemeFile>> {
+    let id = {
+        let state = cx.global::<ThemeState>();
+        if dark {
+            state.selected_dark.clone()
+        } else {
+            state.selected_light.clone()
+        }
+    };
+    selected_theme_by_id(cx, &id, dark)
+}
+
+/// 按 id 取外观匹配的自定义主题。
+fn selected_theme_by_id(cx: &App, id: &str, dark: bool) -> Option<Arc<custom::ThemeFile>> {
+    if id == custom::BUILTIN_ID {
+        return None;
     }
+    find_theme(cx, id).filter(|theme| theme.supports(dark))
+}
+
+/// 当前模式对应的调色板（内置或自定义主题合并后的成品）。
+pub fn palette(cx: &App) -> &'static Palette {
+    let state = cx.global::<ThemeState>();
+    match state.mode {
+        ThemeMode::Light => state.active_light.unwrap_or(&LIGHT),
+        ThemeMode::Dark => state.active_dark.unwrap_or(&DARK),
+    }
+}
+
+/// 指定模式的调色板（导出 PDF / 图片固定走浅色主题的取色入口）。
+pub fn palette_for_mode(cx: &App, dark: bool) -> &'static Palette {
+    let state = cx.global::<ThemeState>();
+    if dark {
+        state.active_dark.unwrap_or(&DARK)
+    } else {
+        state.active_light.unwrap_or(&LIGHT)
+    }
+}
+
+/// 把两个模式的选择解析为生效调色板（合并结果在扫描时已缓存为 `'static`，
+/// 同一注册表实例重复应用返回同一指针——Markdown 视图用指针比较检测主题变化）。
+fn apply_selections(cx: &mut App) {
+    let (selected_light, selected_dark) = {
+        let state = cx.global::<ThemeState>();
+        (state.selected_light.clone(), state.selected_dark.clone())
+    };
+    let active_light = resolve_palette(cx, &selected_light, false);
+    let active_dark = resolve_palette(cx, &selected_dark, true);
+    let state = cx.global_mut::<ThemeState>();
+    state.active_light = active_light;
+    state.active_dark = active_dark;
+}
+
+/// 按 id 解析某模式的生效调色板（builtin 或主题不存在 / 外观不匹配时 None）。
+fn resolve_palette(cx: &App, id: &str, dark: bool) -> Option<&'static Palette> {
+    let theme = selected_theme_by_id(cx, id, dark)?;
+    if dark {
+        Some(theme.palette_dark.expect("外观匹配的深色主题必有调色板"))
+    } else {
+        Some(theme.palette_light.expect("外观匹配的浅色主题必有调色板"))
+    }
+}
+
+/// 把当前模式选中主题的字体与排版覆盖应用到 shell 层（模式切换时也随之调用）。
+pub fn apply_fonts(cx: &mut App) {
+    let dark = cx.global::<ThemeState>().mode.is_dark();
+    let apply = custom::FontApply::from_theme(selected_theme(cx, dark).as_deref());
+    shell::set_theme_fonts(shell::ThemeFontOverrides {
+        ui_family: apply.ui_family,
+        mono_family: apply.mono_family,
+        markdown_family: apply.markdown_family,
+        base_size: apply.base_size.unwrap_or(0.0),
+        line_height: apply.line_height.unwrap_or(0.0),
+        content_width: apply.content_width.unwrap_or(0.0),
+    });
+}
+
+/// 选择某模式的主题（`"builtin"` 或自定义主题 id）：立即生效并写设置。
+/// 返回该模式的调色板是否发生变化（调用方据此刷新界面）。
+pub fn select_theme(cx: &mut App, dark: bool, id: &str) -> bool {
+    let id = id.trim().to_string();
+    let valid = id == custom::BUILTIN_ID
+        || selected_theme_by_id(cx, &id, dark).is_some();
+    if !valid {
+        log::warn!("select_theme: 未知的主题 id {id:?}（dark={dark}），忽略");
+        return false;
+    }
+    let previous = palette_for_mode(cx, dark);
+    {
+        let state = cx.global_mut::<ThemeState>();
+        if dark {
+            state.selected_dark = id;
+        } else {
+            state.selected_light = id;
+        }
+    }
+    apply_selections(cx);
+    let changed = !std::ptr::eq(previous, palette_for_mode(cx, dark));
+    let current_mode_affected = cx.global::<ThemeState>().mode.is_dark() == dark;
+    if current_mode_affected {
+        apply_fonts(cx);
+        align_kit_theme(cx);
+    }
+    // 持久化两个模式的选择（一并写，保持 theme_light / theme_dark 同步）。
+    let (selected_light, selected_dark) = {
+        let state = cx.global::<ThemeState>();
+        (state.selected_light.clone(), state.selected_dark.clone())
+    };
+    let snapshot = {
+        let settings = &mut cx.global_mut::<crate::state::AppState>().settings;
+        settings.theme_light = selected_light.clone();
+        settings.theme_dark = selected_dark.clone();
+        settings.clone()
+    };
+    crate::settings::save(&snapshot);
+    log::info!("theme selection: {} -> {selected_light:?} / {selected_dark:?}", if dark { "dark" } else { "light" });
+    changed
 }
 
 /// 把语法高亮的语义名解析为当前主题的 `HighlightStyle`；颜色随主题实时解析，
@@ -195,7 +397,7 @@ fn align_kit_theme(cx: &mut App) {
         theme.mode = kit_mode;
     });
     KitTheme::update(cx, |theme| {
-        theme.font_family = FONT_FAMILY_UI.into();
+        theme.font_family = ui_family().into();
         theme.mono_font_family = mono_family().into();
         theme.font_size = px(UI_FONT_SIZE);
         theme.mono_font_size = px(EDITOR_FONT_SIZE);
@@ -270,6 +472,8 @@ fn align_kit_theme(cx: &mut App) {
 fn apply_mode(cx: &mut App, mode: ThemeMode) {
     cx.global_mut::<ThemeState>().mode = mode;
     cx.global_mut::<ThemeState>().transition = None;
+    // 字体与排版跟随当前模式选中的主题（浅 / 深可各选不同主题）。
+    apply_fonts(cx);
     align_kit_theme(cx);
 }
 
@@ -360,6 +564,8 @@ pub fn toggle_theme(window: &mut Window, cx: &mut App, origin: Point<Pixels>) {
             duration,
         });
     }
+    // 字体与排版跟随当前模式选中的主题（圆形扩散动画路径同样生效）。
+    apply_fonts(cx);
     align_kit_theme(cx);
     window.refresh();
 

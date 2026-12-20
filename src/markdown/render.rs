@@ -743,7 +743,7 @@ pub fn render_block(
                     inline_key(block.id),
                     &inline,
                     z(MARKDOWN_PROSE_FONT_SIZE),
-                    z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                    prose_line_height_px(),
                     FONT_WEIGHT_REGULAR,
                     palette.prose,
                     ctx,
@@ -759,7 +759,7 @@ pub fn render_block(
             task,
         } => {
             let depth = list_depth.unwrap_or_else(|| *indent / 2);
-            let line_height = z(MARKDOWN_PROSE_LINE_HEIGHT_PX);
+            let line_height = prose_line_height_px();
             let checked = matches!(task, Some(true));
             let color = if checked {
                 palette.fg_muted
@@ -841,7 +841,7 @@ pub fn render_block(
                             inline_key(block.id),
                             &inline,
                             z(MARKDOWN_PROSE_FONT_SIZE),
-                            z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                            prose_line_height_px(),
                             FONT_WEIGHT_REGULAR,
                             palette.muted_text,
                             ctx,
@@ -958,7 +958,7 @@ pub fn render_block(
                             inline_key(block.id),
                             &inline,
                             z(MARKDOWN_PROSE_FONT_SIZE),
-                            z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                            prose_line_height_px(),
                             FONT_WEIGHT_REGULAR,
                             palette.prose,
                             ctx,
@@ -1021,7 +1021,7 @@ fn render_quote_body(
                     inline_key(inner_block.id),
                     &inline,
                     z(MARKDOWN_PROSE_FONT_SIZE),
-                    z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                    prose_line_height_px(),
                     FONT_WEIGHT_REGULAR,
                     palette.muted_text,
                     ctx,
@@ -1037,7 +1037,7 @@ fn render_quote_body(
             task,
         } => {
             let depth = *indent / 2;
-            let line_height = z(MARKDOWN_PROSE_LINE_HEIGHT_PX);
+            let line_height = prose_line_height_px();
             let checked = matches!(task, Some(true));
             let color = if checked {
                 palette.fg_muted
@@ -1183,7 +1183,7 @@ fn render_list_marker(
             let label = format!("{}.", number.unwrap_or(1));
             div()
                 .text_size(px(z(MARKDOWN_PROSE_FONT_SIZE)))
-                .line_height(px(z(MARKDOWN_PROSE_LINE_HEIGHT_PX)))
+                .line_height(px(prose_line_height_px()))
                 .text_color(palette.list_marker)
                 .child(label)
                 .into_any_element()
@@ -1192,7 +1192,7 @@ fn render_list_marker(
             let bullet = ["•", "◦", "▪"][depth % 3];
             div()
                 .text_size(px(z(MARKDOWN_PROSE_FONT_SIZE)))
-                .line_height(px(z(MARKDOWN_PROSE_LINE_HEIGHT_PX)))
+                .line_height(px(prose_line_height_px()))
                 .text_color(palette.list_marker)
                 .child(bullet)
                 .into_any_element()
@@ -1845,7 +1845,7 @@ fn table_active_cell(
         .mb(px(-MARKDOWN_EDITOR_SCROLL_SLACK))
         .when(margin_left > 0.0, |el| el.ml(px(margin_left)))
         .when(margin_right < 0.0, |el| el.mr(px(margin_right)))
-        .font_family(FONT_FAMILY_UI)
+        .font_family(markdown_family())
         .text_size(px(z(MARKDOWN_TABLE_FONT_SIZE)))
         .line_height(px(z(MARKDOWN_TABLE_LINE_HEIGHT)))
         .font_weight(FontWeight(weight))
@@ -1988,9 +1988,9 @@ pub fn render_active_block(
                 active.editor,
                 active.height,
                 editor_wrap_width(column),
-                FONT_FAMILY_UI,
+                markdown_family(),
                 z(MARKDOWN_PROSE_FONT_SIZE),
-                z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                prose_line_height_px(),
                 FONT_WEIGHT_REGULAR,
             ))
             .into_any_element(),
@@ -2001,7 +2001,7 @@ pub fn render_active_block(
                     active.editor,
                     active.height,
                     editor_wrap_width(column),
-                    FONT_FAMILY_UI,
+                    markdown_family(),
                     style.font_size,
                     style.line_height,
                     style.font_weight,
@@ -2055,7 +2055,7 @@ pub fn render_active_block(
                     marker_align
                         .w(px(z(MARKDOWN_LIST_MARKER_COLUMN)))
                         .flex_shrink_0()
-                        .h(px(z(MARKDOWN_PROSE_LINE_HEIGHT_PX)))
+                        .h(px(prose_line_height_px()))
                         .flex()
                         .items_center()
                         .child(marker),
@@ -2065,9 +2065,9 @@ pub fn render_active_block(
                         active.editor,
                         active.height,
                         editor_wrap_width(cell.max(1.0)),
-                        FONT_FAMILY_UI,
+                        markdown_family(),
                         z(MARKDOWN_PROSE_FONT_SIZE),
-                        z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                        prose_line_height_px(),
                         FONT_WEIGHT_REGULAR,
                     )),
                 );
@@ -2094,9 +2094,9 @@ pub fn render_active_block(
                             active.editor,
                             active.height,
                             editor_wrap_width(cell.max(1.0)),
-                            FONT_FAMILY_UI,
+                            markdown_family(),
                             z(MARKDOWN_PROSE_FONT_SIZE),
-                            z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                            prose_line_height_px(),
                             FONT_WEIGHT_REGULAR,
                         ),
                     ),
@@ -2344,9 +2344,9 @@ fn render_quote_active_body(
                 active.editor,
                 active.height,
                 editor_wrap_width((column - levels as f32 * per_level).max(1.0)),
-                FONT_FAMILY_UI,
+                markdown_family(),
                 z(MARKDOWN_PROSE_FONT_SIZE),
-                z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                prose_line_height_px(),
                 FONT_WEIGHT_REGULAR,
             ))
             .into_any_element(),
@@ -2357,7 +2357,7 @@ fn render_quote_active_body(
                     active.editor,
                     active.height,
                     editor_wrap_width((column - levels as f32 * per_level).max(1.0)),
-                    FONT_FAMILY_UI,
+                    markdown_family(),
                     style.font_size,
                     style.line_height,
                     style.font_weight,
@@ -2412,7 +2412,7 @@ fn render_quote_active_body(
                     marker_align
                         .w(px(z(MARKDOWN_LIST_MARKER_COLUMN)))
                         .flex_shrink_0()
-                        .h(px(z(MARKDOWN_PROSE_LINE_HEIGHT_PX)))
+                        .h(px(prose_line_height_px()))
                         .flex()
                         .items_center()
                         .child(marker),
@@ -2422,9 +2422,9 @@ fn render_quote_active_body(
                         active.editor,
                         active.height,
                         editor_wrap_width(cell.max(1.0)),
-                        FONT_FAMILY_UI,
+                        markdown_family(),
                         z(MARKDOWN_PROSE_FONT_SIZE),
-                        z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                        prose_line_height_px(),
                         FONT_WEIGHT_REGULAR,
                     )),
                 );
@@ -2482,7 +2482,7 @@ fn render_image_block(
                 inline_key(block.id),
                 &inline,
                 z(MARKDOWN_PROSE_FONT_SIZE),
-                z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                prose_line_height_px(),
                 FONT_WEIGHT_REGULAR,
                 palette.prose,
                 ctx,
@@ -2507,7 +2507,7 @@ fn render_image_block(
         .unwrap_or_else(|| src.to_string());
     let max_width = ctx
         .content_width
-        .clamp(1.0, z(MARKDOWN_CONTENT_MAX_WIDTH));
+        .clamp(1.0, content_width_px());
     let dims = ctx.cache.borrow_mut().image_dimensions(&path);
     let placeholder_palette = palette;
     let placeholder = move || {
@@ -2666,7 +2666,7 @@ fn render_inline_block_with_find(
     div()
         .w_full()
         .text_size(px(font_size))
-        .font_family(FONT_FAMILY_UI)
+        .font_family(markdown_family())
         .line_height(px(line_height))
         .text_color(color)
         .cursor_text()
@@ -2752,7 +2752,7 @@ pub(crate) fn build_doc_text_runs_with_find(
         let family: SharedString = if style.url || style.code {
             crate::shell::mono_family().into()
         } else {
-            FONT_FAMILY_UI.into()
+            markdown_family().into()
         };
         let run_color = if style.url {
             palette.fg_muted
@@ -2835,7 +2835,7 @@ pub(crate) fn build_doc_text_runs_with_find(
         runs.push(TextRun {
             len: inline.plain.len(),
             font: Font {
-                family: FONT_FAMILY_UI.into(),
+                family: markdown_family().into(),
                 features: Default::default(),
                 fallbacks: None,
                 weight: FontWeight(weight),

@@ -206,8 +206,13 @@ fn escape_html(text: &str) -> String {
 }
 
 /// 内嵌 CSS：正文 16px / 1.7、内容最大宽 760px 居中、标题层级与细线、代码块底色、
-/// 表格边框、引用竖条；颜色全部取自当前主题调色板。
+/// 表格边框、引用竖条；颜色全部取自传入的调色板，字体族与正文排版跟随当前
+/// 主题的 `fonts` 覆盖（无自定义主题时与历史输出逐字节一致）。
 pub fn export_css(palette: &Palette) -> String {
+    use crate::shell::{
+        markdown_family, markdown_scale, mono_family, theme_content_width, theme_line_height,
+    };
+
     let surface = css_color(palette.surface);
     let prose = css_color(palette.prose);
     let heading = css_color(palette.heading);
@@ -221,6 +226,50 @@ pub fn export_css(palette: &Palette) -> String {
     let accent = css_color(palette.accent);
     let highlight = css_color(palette.highlight_bg);
     let scheme = if palette.is_dark { "dark" } else { "light" };
+
+    // 字体族：主题未指定时保持历史字体栈（逐字节一致）；指定时输出带引号的字族。
+    const PROSE_STACK: &str =
+        r#"-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif"#;
+    const MONO_STACK: &str =
+        r#"Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace"#;
+    let prose_family = css_font_family(markdown_family(), PROSE_STACK);
+    let mono_family_css = css_font_family(mono_family(), MONO_STACK);
+
+    // 排版数值：随主题字号系数缩放（默认系数 1.0 时数值与历史输出一致）。
+    let s = |value: f32| -> String {
+        let scaled = value * markdown_scale();
+        let rounded = (scaled * 10.0).round() / 10.0;
+        if (rounded - rounded.trunc()).abs() < f32::EPSILON {
+            format!("{}", rounded as i64)
+        } else {
+            format!("{rounded:.1}")
+        }
+    };
+    let base_px = s(crate::shell::markdown_base_size());
+    let line_mult = format!("{}", theme_line_height());
+    let content_width = format!("{}px", theme_content_width() as i64);
+    let h1_size = s(30.0);
+    let h1_line = s(40.0);
+    let h1_mt = s(28.0);
+    let h1_mb = s(12.0);
+    let h2_size = s(24.0);
+    let h2_line = s(32.0);
+    let h2_mt = s(24.0);
+    let h2_mb = s(10.0);
+    let h3_size = s(20.0);
+    let h3_line = s(27.0);
+    let h4_size = s(17.0);
+    let h4_line = s(24.0);
+    let h5_size = s(16.0);
+    let h5_line = s(22.0);
+    let h6_size = s(14.0);
+    let h6_line = s(20.0);
+    let p_mb = s(14.0);
+    let pre_size = s(13.5);
+    let table_size = s(14.0);
+    let table_line = s(21.0);
+    let list_pl = s(26.0);
+
     format!(
         r#":root {{
   color-scheme: {scheme};
@@ -229,13 +278,13 @@ pub fn export_css(palette: &Palette) -> String {
 html, body {{ margin: 0; padding: 0; background: {surface}; }}
 body {{
   color: {prose};
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  font-size: 16px;
-  line-height: 1.7;
+  font-family: {prose_family};
+  font-size: {base_px}px;
+  line-height: {line_mult};
   -webkit-font-smoothing: antialiased;
 }}
 .markdown-body {{
-  max-width: 760px;
+  max-width: {content_width};
   margin: 0 auto;
   padding: 48px 24px 96px;
   word-wrap: break-word;
@@ -248,35 +297,35 @@ h1, h2, h3, h4, h5, h6 {{
   margin-bottom: 10px;
 }}
 h1 {{
-  font-size: 30px;
+  font-size: {h1_size}px;
   font-weight: 700;
-  line-height: 40px;
-  margin-top: 28px;
-  margin-bottom: 12px;
+  line-height: {h1_line}px;
+  margin-top: {h1_mt}px;
+  margin-bottom: {h1_mb}px;
   padding-bottom: 8px;
   border-bottom: 1px solid {border};
 }}
 h2 {{
-  font-size: 24px;
+  font-size: {h2_size}px;
   font-weight: 650;
-  line-height: 32px;
-  margin-top: 24px;
-  margin-bottom: 10px;
+  line-height: {h2_line}px;
+  margin-top: {h2_mt}px;
+  margin-bottom: {h2_mb}px;
   padding-bottom: 6px;
   border-bottom: 1px solid {border};
 }}
-h3 {{ font-size: 20px; font-weight: 600; line-height: 27px; margin-top: 20px; margin-bottom: 8px; }}
-h4 {{ font-size: 17px; font-weight: 600; line-height: 24px; margin-top: 16px; margin-bottom: 6px; }}
-h5 {{ font-size: 16px; font-weight: 600; line-height: 22px; margin-top: 14px; margin-bottom: 4px; }}
-h6 {{ font-size: 14px; font-weight: 600; line-height: 20px; margin-top: 12px; margin-bottom: 4px; color: {secondary}; }}
-p {{ margin: 0 0 14px; line-height: 1.7; }}
+h3 {{ font-size: {h3_size}px; font-weight: 600; line-height: {h3_line}px; margin-top: 20px; margin-bottom: 8px; }}
+h4 {{ font-size: {h4_size}px; font-weight: 600; line-height: {h4_line}px; margin-top: 16px; margin-bottom: 6px; }}
+h5 {{ font-size: {h5_size}px; font-weight: 600; line-height: {h5_line}px; margin-top: 14px; margin-bottom: 4px; }}
+h6 {{ font-size: {h6_size}px; font-weight: 600; line-height: {h6_line}px; margin-top: 12px; margin-bottom: 4px; color: {secondary}; }}
+p {{ margin: 0 0 {p_mb}px; line-height: {line_mult}; }}
 a {{ color: {link}; text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
 strong {{ font-weight: 650; }}
 em {{ font-style: italic; }}
 del {{ color: {muted}; }}
 code {{
-  font-family: Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: {mono_family_css};
   font-size: 0.9em;
   background: {inline_code_bg};
   padding: 2px 5px;
@@ -288,7 +337,7 @@ pre {{
   padding: 12px 14px;
   margin: 16px 0;
   overflow-x: auto;
-  font-size: 13.5px;
+  font-size: {pre_size}px;
   line-height: 1.6;
 }}
 pre code {{
@@ -304,7 +353,7 @@ blockquote {{
   color: {muted};
 }}
 blockquote > :last-child {{ margin-bottom: 0; }}
-ul, ol {{ margin: 0 0 14px; padding-left: 26px; }}
+ul, ol {{ margin: 0 0 {p_mb}px; padding-left: {list_pl}px; }}
 li {{ margin: 4px 0; }}
 li > p {{ margin: 0 0 4px; }}
 input[type="checkbox"] {{ margin: 0 6px 0 0; vertical-align: middle; }}
@@ -312,8 +361,8 @@ li:has(> input[type="checkbox"]) {{ list-style: none; margin-left: -20px; }}
 table {{
   border-collapse: collapse;
   margin: 16px 0;
-  font-size: 14px;
-  line-height: 21px;
+  font-size: {table_size}px;
+  line-height: {table_line}px;
   display: block;
   overflow-x: auto;
 }}
@@ -342,6 +391,23 @@ figcaption {{ color: {secondary}; font-size: 13px; line-height: 18px; margin-top
 }}
 "#
     )
+}
+
+/// 导出 CSS 的字体族：主题字族带引号输出（含降级 monospace/sans-serif），
+/// 未指定主题字族时保持历史字体栈逐字节一致。
+fn css_font_family(family: &str, default_stack: &str) -> String {
+    if family == ".SystemUIFont" {
+        return default_stack.to_string();
+    }
+    if family.contains('"') || family.contains('\\') {
+        return default_stack.to_string();
+    }
+    let fallback = if default_stack.ends_with("monospace") {
+        "monospace"
+    } else {
+        "sans-serif"
+    };
+    format!("\"{family}\", {fallback}")
 }
 
 /// 生成完整 HTML 文档：标题 + 当前主题 CSS + 正文 HTML（图片保持相对路径）。

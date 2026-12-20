@@ -59,9 +59,9 @@ use crate::shell::side_bar;
 use crate::shell::status_bar::{self, ActiveDocInfo, StatusInfo};
 use crate::shell::title_bar;
 use crate::shell::{
-    ACTIVITY_BAR_WIDTH, DIVIDER, FONT_FAMILY_UI, RADIUS, RADIUS_LG, RADIUS_SM,
+    ACTIVITY_BAR_WIDTH, DIVIDER, RADIUS, RADIUS_LG, RADIUS_SM,
     SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_RESIZE_HIT_WIDTH,
-    SPACE_SM, STATUS_BAR_HEIGHT, UI_FONT_SIZE,
+    SPACE_SM, STATUS_BAR_HEIGHT, UI_FONT_SIZE, ui_family,
 };
 use crate::theme::{self, ThemeState, ThemeTransition, transition};
 use crate::workspace::{
@@ -272,6 +272,8 @@ struct PaletteState {
     /// 排序后的命令下标（ranked 的结果）。
     results: Vec<usize>,
     selected: usize,
+    /// 结果列表的滚动句柄：↑ / ↓ 移动选中时把选中行滚到可见区域。
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -4850,17 +4852,23 @@ impl Workbench {
                 },
                 (None, None) => return,
             };
-            // 打印不适合深色底：固定用浅色调色板。
+            // 打印不适合深色底：固定用浅色模式选中主题的调色板。
+            let print_palette = weak.update(cx, |_, cx| {
+                crate::theme::palette_for_mode(cx, false)
+            }).ok();
+            let Some(print_palette) = print_palette else {
+                return;
+            };
             let markdown = crate::markdown::math::markdown_with_math_svg(
                 &markdown,
                 crate::shell::z(crate::shell::MARKDOWN_PROSE_FONT_SIZE),
-                &export::css_color(crate::theme::LIGHT.prose),
+                &export::css_color(print_palette.prose),
                 cx,
             )
             .await;
             let html = cx
                 .background_spawn(async move {
-                    export::html_document(&title, &markdown, &crate::theme::LIGHT)
+                    export::html_document(&title, &markdown, print_palette)
                 })
                 .await;
             // WebKit 是主线程 API：start / poll / finish 都在前台任务里分段执行，
@@ -4950,17 +4958,23 @@ impl Workbench {
         window.push_notification(Notification::info("正在准备打印…").title("打印"), cx);
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
-            // 打印不适合深色底：固定用浅色调色板。
+            // 打印不适合深色底：固定用浅色模式选中主题的调色板。
+            let print_palette = weak.update(cx, |_, cx| {
+                crate::theme::palette_for_mode(cx, false)
+            }).ok();
+            let Some(print_palette) = print_palette else {
+                return;
+            };
             let markdown = crate::markdown::math::markdown_with_math_svg(
                 &markdown,
                 crate::shell::z(crate::shell::MARKDOWN_PROSE_FONT_SIZE),
-                &export::css_color(crate::theme::LIGHT.prose),
+                &export::css_color(print_palette.prose),
                 cx,
             )
             .await;
             let html = cx
                 .background_spawn(async move {
-                    export::html_document(&title, &markdown, &crate::theme::LIGHT)
+                    export::html_document(&title, &markdown, print_palette)
                 })
                 .await;
             let mut job = match export::pdf::WebRenderSession::start(&html, Some(&directory)) {
@@ -5090,17 +5104,23 @@ impl Workbench {
                 },
                 (None, None) => return,
             };
-            // 图片底色固定：浅色调色板（与导出 PDF 一致）。
+            // 图片底色固定：浅色模式选中主题的调色板（与导出 PDF 一致）。
+            let image_palette = weak.update(cx, |_, cx| {
+                crate::theme::palette_for_mode(cx, false)
+            }).ok();
+            let Some(image_palette) = image_palette else {
+                return;
+            };
             let markdown = crate::markdown::math::markdown_with_math_svg(
                 &markdown,
                 crate::shell::z(crate::shell::MARKDOWN_PROSE_FONT_SIZE),
-                &export::css_color(crate::theme::LIGHT.prose),
+                &export::css_color(image_palette.prose),
                 cx,
             )
             .await;
             let html = cx
                 .background_spawn(async move {
-                    export::html_document_for_image(&title, &markdown, &crate::theme::LIGHT)
+                    export::html_document_for_image(&title, &markdown, image_palette)
                 })
                 .await;
             let mut job = match export::pdf::WebRenderSession::start(&html, Some(&directory)) {
@@ -6338,6 +6358,7 @@ impl Workbench {
             commands,
             results,
             selected: 0,
+            scroll: ScrollHandle::new(),
             _subs: vec![sub],
         });
         // 焦点必须离开编辑器（隔离按键），延后落到面板输入框。
@@ -6447,6 +6468,10 @@ impl Workbench {
             let current = state.selected as isize;
             let next = (current + delta).rem_euclid(len as isize) as usize;
             state.selected = next;
+            // 选中行始终可见：滚动距离按选中行实际边界计算（首尾循环同样生效）。
+            // scroll_to_item 在下一帧 prepaint 消费；列表尚未完成首帧布局时
+            // child_bounds 为空，消费时会自动跳过，不影响后续按键。
+            state.scroll.scroll_to_item(next);
         }
         cx.notify();
     }
@@ -6456,6 +6481,7 @@ impl Workbench {
         if let Some(state) = self.palette.as_mut() {
             state.query = query;
             state.selected = 0;
+            state.scroll.scroll_to_item(0);
             let recent = cx.global::<AppState>().settings.recent_commands.clone();
             let commands = state.commands.clone();
             let query = state.query.clone();
@@ -6714,6 +6740,7 @@ impl Workbench {
                                     .flex_col()
                                     .max_h(px(400.))
                                     .overflow_y_scroll()
+                                    .track_scroll(&state.scroll)
                                     .children(rows),
                             )
                             .child(
@@ -9451,6 +9478,7 @@ impl Workbench {
         };
         match prefs.tab {
             PrefsTab::General => self.render_prefs_general(palette, cx),
+            PrefsTab::Themes => self.render_prefs_themes(palette, cx),
             PrefsTab::Images => self.render_prefs_images(palette, cx),
             PrefsTab::Export => self.render_prefs_export(palette, cx),
             PrefsTab::Shortcuts => self.render_prefs_shortcuts(palette, cx),
@@ -9774,7 +9802,7 @@ impl Workbench {
             .child(prefs_row(
                 palette,
                 "主题",
-                Some("切换使用圆形扩散转场，浮层跟随亮暗配色。"),
+                Some("切换使用圆形扩散转场，浮层跟随亮暗配色；在「主题」页可以选择自定义主题。"),
                 theme_control.into_any_element(),
             ))
             .child(prefs_row(
@@ -9812,6 +9840,243 @@ impl Workbench {
             .child(prefs_divider(palette))
             .child(recent_section)
             .into_any_element()
+    }
+
+    // ---- 主题页：浅 / 深两栏候选列表（内置 + themes 目录下的自定义主题） ----
+
+    fn render_prefs_themes(
+        &self,
+        palette: &'static theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let light_column = self.render_prefs_theme_column(false, palette, cx);
+        let dark_column = self.render_prefs_theme_column(true, palette, cx);
+        let themes_dir = theme::themes_dir(cx);
+        let reload_button = Button::new("prefs-themes-reload")
+            .label("重新加载")
+            .small()
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.prefs_reload_themes(cx);
+            }));
+        let reveal_button = Button::new("prefs-themes-reveal")
+            .label(crate::menus::reveal_target_label())
+            .small()
+            .disabled(themes_dir.is_none())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(dir) = theme::themes_dir(cx) {
+                    this.reveal_in_finder(&dir, window, cx);
+                }
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.))
+                    .child(light_column)
+                    .child(dark_column),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(12.))
+                    .child(prefs_divider(palette))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.fg_secondary)
+                                    .child("把 .json 文件放进 themes 文件夹即可；格式说明见仓库 docs/THEMES.md。"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.))
+                                    .child(reveal_button)
+                                    .child(reload_button),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.fg_muted)
+                            .child("浅色与深色各自选择；选中后立即生效并保存，改动主题文件后点「重新加载」。"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 主题页的一栏：标题 + 候选列表（「内置」+ 外观匹配的自定义主题）。
+    fn render_prefs_theme_column(
+        &self,
+        dark: bool,
+        palette: &'static theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected_id = {
+            let state = cx.global::<ThemeState>();
+            if dark {
+                state.selected_dark.clone()
+            } else {
+                state.selected_light.clone()
+            }
+        };
+        let registry: Vec<std::sync::Arc<theme::custom::ThemeFile>> =
+            cx.global::<ThemeState>().registry.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let builtin_selected = selected_id == theme::custom::BUILTIN_ID;
+        let builtin_id: &'static str = Box::leak(
+            format!("prefs-theme-builtin-{}", if dark { "dark" } else { "light" }).into_boxed_str(),
+        );
+        rows.push(
+            self.render_prefs_theme_row(
+                builtin_id,
+                0,
+                "内置",
+                builtin_selected,
+                &[],
+                dark,
+                palette,
+                cx,
+            )
+            .into_any_element(),
+        );
+        let mut index_offset = 1usize;
+        for entry in registry.iter() {
+            if !entry.supports(dark) {
+                continue;
+            }
+            let index = index_offset;
+            index_offset += 1;
+            rows.push(
+                self.render_prefs_theme_row(
+                    Box::leak(format!("prefs-theme-{}-{index}", entry.id).into_boxed_str()),
+                    index,
+                    &entry.name,
+                    selected_id == entry.id,
+                    &entry.warnings,
+                    dark,
+                    palette,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let title = if dark { "深色" } else { "浅色" };
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.fg)
+                    .child(format!("{title}主题")),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// 主题候选行：名字 + 选中高亮 + 警告提示（黄色小字）。
+    #[allow(clippy::too_many_arguments)]
+    fn render_prefs_theme_row(
+        &self,
+        id: &'static str,
+        index: usize,
+        name: &str,
+        selected: bool,
+        warnings: &[String],
+        dark: bool,
+        palette: &'static theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = name.to_string();
+        let warnings: Vec<String> = warnings.to_vec();
+        let warning_color = palette.syntax.variable;
+        let mut row = div()
+            .id((id, index))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(RADIUS))
+            .border_1()
+            .border_color(if selected {
+                palette.accent
+            } else {
+                palette.border
+            })
+            .bg(if selected {
+                palette.selected_bg
+            } else {
+                palette.elevated
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover_bg))
+            .aria_label(format!("主题{}（{}）", name, if dark { "深色" } else { "浅色" }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.prefs_select_theme(dark, id, cx);
+            }))
+            .test_support();
+        row = row.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(if selected { palette.fg } else { palette.fg_secondary })
+                        .child(name.clone()),
+                )
+                .when(selected, |el| {
+                    el.child(
+                        svg()
+                            .path(IconName::Check.path())
+                            .size(px(13.))
+                            .text_color(palette.accent),
+                    )
+                }),
+        );
+        if !warnings.is_empty() {
+            row = row.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(warning_color)
+                    .child(warnings.join("；")),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// 选中某模式的自定义主题：立即生效、写设置；当前模式受影响时刷新浮层。
+    fn prefs_select_theme(&mut self, dark: bool, id: &'static str, cx: &mut Context<Self>) {
+        let changed = theme::select_theme(cx, dark, id);
+        if changed && cx.global::<ThemeState>().mode.is_dark() == dark {
+            cx.notify();
+        }
+        self.persist_settings_snapshot(cx);
+    }
+
+    /// 重新扫描主题目录：文件改动 / 新增在此时生效。
+    fn prefs_reload_themes(&mut self, cx: &mut Context<Self>) {
+        theme::reload_registry(cx);
+        cx.notify();
     }
 
     fn render_prefs_images(
@@ -10718,7 +10983,7 @@ impl Render for Workbench {
             .bg(palette.surface)
             .text_color(palette.fg)
             .text_size(px(UI_FONT_SIZE))
-            .font_family(FONT_FAMILY_UI)
+            .font_family(ui_family())
             .key_context(key_context)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_toggle_theme))

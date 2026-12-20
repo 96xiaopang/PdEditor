@@ -70,6 +70,10 @@ fn default_theme() -> String {
     "light".to_string()
 }
 
+fn default_theme_id() -> String {
+    "builtin".to_string()
+}
+
 fn default_sidebar_width() -> f32 {
     SIDEBAR_DEFAULT_WIDTH
 }
@@ -160,6 +164,12 @@ fn parse_custom_exports(raw: &serde_json::Value) -> Vec<CustomExport> {
 pub struct Settings {
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// 浅色模式选中的主题 id（`"builtin"` 或 `<设置目录>/themes/` 下的文件名去扩展名）。
+    #[serde(default = "default_theme_id")]
+    pub theme_light: String,
+    /// 深色模式选中的主题 id。
+    #[serde(default = "default_theme_id")]
+    pub theme_dark: String,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
     #[serde(default = "default_true")]
@@ -199,6 +209,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            theme_light: default_theme_id(),
+            theme_dark: default_theme_id(),
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             sidebar_visible: true,
             sidebar_panel: default_sidebar_panel(),
@@ -227,6 +239,13 @@ impl Settings {
         self.editor_zoom = self.editor_zoom.clamp(EDITOR_ZOOM_MIN, EDITOR_ZOOM_MAX);
         if self.theme != "light" && self.theme != "dark" {
             self.theme = default_theme();
+        }
+        // 主题 id：空值回退内置；不存在的 id 在启动时由主题模块回退内置。
+        if self.theme_light.trim().is_empty() {
+            self.theme_light = default_theme_id();
+        }
+        if self.theme_dark.trim().is_empty() {
+            self.theme_dark = default_theme_id();
         }
         if self.window.as_ref().is_some_and(|rect| !rect.is_valid()) {
             self.window = None;

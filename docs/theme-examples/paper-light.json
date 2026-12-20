@@ -1,0 +1,38 @@
+{
+  "name": "纸墨（浅色）",
+  "appearance": "light",
+  "colors": {
+    "surface": "#faf6ef",
+    "panel": "#f3efe6",
+    "chrome": "#efe9dd",
+    "elevated": "#fffdf8",
+    "border": "#e0d8c8",
+    "border_strong": "#c9bfa9",
+    "fg": "#3b3428",
+    "fg_secondary": "#6b604c",
+    "fg_muted": "#8a7f68",
+    "accent": "#a26432",
+    "on_accent": "#fffdf8",
+    "selection_bg": "#a2643240",
+    "current_line_bg": "#a2643214",
+    "link": "#a26432",
+    "list_marker": "#a26432",
+    "quote_border": "#c9bfa9",
+    "code_bg": "#f1ebe0",
+    "inline_code_bg": "#a2643214",
+    "highlight_bg": "#e8c96a59",
+    "syntax_comment": "#948a72",
+    "syntax_keyword": "#a04a3c",
+    "syntax_string": "#5d7a3a",
+    "syntax_constant": "#a26432",
+    "syntax_function": "#3a6a8a",
+    "syntax_variable": "#8a6a2f",
+    "syntax_tag": "#5d7a3a",
+    "syntax_attribute": "#a26432"
+  },
+  "fonts": {
+    "base_size": 16.5,
+    "line_height": 1.8,
+    "content_width": 720
+  }
+}

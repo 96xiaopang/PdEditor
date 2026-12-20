@@ -11,6 +11,7 @@ use gpui_kit::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrefsTab {
     General,
+    Themes,
     Images,
     Export,
     Shortcuts,
@@ -18,8 +19,9 @@ pub(crate) enum PrefsTab {
 }
 
 impl PrefsTab {
-    pub(crate) const ALL: [PrefsTab; 5] = [
+    pub(crate) const ALL: [PrefsTab; 6] = [
         PrefsTab::General,
+        PrefsTab::Themes,
         PrefsTab::Images,
         PrefsTab::Export,
         PrefsTab::Shortcuts,
@@ -29,6 +31,7 @@ impl PrefsTab {
     pub(crate) fn label(self) -> &'static str {
         match self {
             PrefsTab::General => "通用",
+            PrefsTab::Themes => "主题",
             PrefsTab::Images => "图片",
             PrefsTab::Export => "导出",
             PrefsTab::Shortcuts => "快捷键",
@@ -39,6 +42,7 @@ impl PrefsTab {
     pub(crate) fn icon(self) -> IconName {
         match self {
             PrefsTab::General => IconName::Settings,
+            PrefsTab::Themes => IconName::Paintbrush,
             PrefsTab::Images => IconName::Image,
             PrefsTab::Export => IconName::FileOutput,
             PrefsTab::Shortcuts => IconName::Keyboard,
@@ -359,7 +363,7 @@ mod tests {
     #[test]
     fn tabs_have_unique_labels_and_icons() {
         let labels: Vec<_> = PrefsTab::ALL.iter().map(|tab| tab.label()).collect();
-        assert_eq!(labels, vec!["通用", "图片", "导出", "快捷键", "关于"]);
+        assert_eq!(labels, vec!["通用", "主题", "图片", "导出", "快捷键", "关于"]);
         let mut unique = labels.clone();
         unique.sort();
         unique.dedup();

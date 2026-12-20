@@ -40,16 +40,15 @@ use crate::markdown::render::{
 use crate::markdown::source::{MarkdownSourceHighlighter, SourceHighlightSpec};
 use crate::markdown::table::{Align, Table};
 use crate::shell::{
-    DIVIDER, FONT_FAMILY_UI, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
+    content_width_px, DIVIDER, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR, markdown_family,
     MARKDOWN_BOTTOM_PADDING, MARKDOWN_CODE_FONT_SIZE, MARKDOWN_CODE_LANG_GAP,
     MARKDOWN_CODE_LANG_LINE_HEIGHT, MARKDOWN_CODE_LINE_HEIGHT_PX, MARKDOWN_CODE_PADDING_X,
-    MARKDOWN_CODE_PADDING_Y, MARKDOWN_CONTENT_MAX_WIDTH,
-    MARKDOWN_LIST_INDENT_STEP, MARKDOWN_LIST_MARKER_COLUMN,
-    MARKDOWN_LIST_MARKER_GAP, MARKDOWN_PROSE_FONT_SIZE, MARKDOWN_PROSE_LINE_HEIGHT_PX,
-    MARKDOWN_QUOTE_BAR_WIDTH, MARKDOWN_QUOTE_MARGIN, MARKDOWN_QUOTE_PADDING_LEFT,
-    MARKDOWN_TABLE_CELL_PADDING_X, MARKDOWN_TABLE_CELL_PADDING_Y, MARKDOWN_TABLE_FONT_SIZE,
-    MARKDOWN_TABLE_LINE_HEIGHT, MARKDOWN_TABLE_MIN_COL_WIDTH, MARKDOWN_TOP_PADDING, RADIUS,
-    RADIUS_SM, SPACE_SM, STROKE_WIDTH, TABLE_GRID_CELL, TABLE_GRID_GAP, TABLE_GRID_MAX,
+    MARKDOWN_CODE_PADDING_Y, MARKDOWN_LIST_INDENT_STEP, MARKDOWN_LIST_MARKER_COLUMN,
+    MARKDOWN_LIST_MARKER_GAP, MARKDOWN_PROSE_FONT_SIZE, MARKDOWN_QUOTE_BAR_WIDTH,
+    MARKDOWN_QUOTE_MARGIN, MARKDOWN_QUOTE_PADDING_LEFT, MARKDOWN_TABLE_CELL_PADDING_X,
+    MARKDOWN_TABLE_CELL_PADDING_Y, MARKDOWN_TABLE_FONT_SIZE, MARKDOWN_TABLE_LINE_HEIGHT,
+    MARKDOWN_TABLE_MIN_COL_WIDTH, MARKDOWN_TOP_PADDING, prose_line_height_px, RADIUS, RADIUS_SM,
+    SPACE_SM, STROKE_WIDTH, TABLE_GRID_CELL, TABLE_GRID_GAP, TABLE_GRID_MAX,
     TABLE_TOOLBAR_BUTTON, TABLE_TOOLBAR_GAP, TABLE_TOOLBAR_ICON, TABLE_TOOLBAR_OFFSET,
     TABLE_TOOLBAR_PAD_X, TABLE_TOOLBAR_PAD_Y, z,
 };
@@ -404,7 +403,7 @@ impl MarkdownView {
             _interceptor_sub: Some(interceptor_sub),
             active: None,
             highlight_spec: None,
-            layout_width: Rc::new(Cell::new(z(MARKDOWN_CONTENT_MAX_WIDTH))),
+            layout_width: Rc::new(Cell::new(content_width_px())),
             active_bounds: Rc::new(Cell::new(None)),
             table_bounds: Rc::new(Cell::new(None)),
             view_bounds: Rc::new(Cell::new(None)),
@@ -3708,7 +3707,7 @@ impl MarkdownView {
                             0.0,
                             column_width,
                             z(MARKDOWN_PROSE_FONT_SIZE),
-                            z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                            prose_line_height_px(),
                             FONT_WEIGHT_REGULAR,
                             palette.prose,
                         ),
@@ -3752,7 +3751,7 @@ impl MarkdownView {
                                 0.0,
                                 (column_width - x).max(1.0),
                                 z(MARKDOWN_PROSE_FONT_SIZE),
-                                z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                                prose_line_height_px(),
                                 FONT_WEIGHT_REGULAR,
                                 color,
                             )
@@ -3797,7 +3796,7 @@ impl MarkdownView {
                                         0.0,
                                         (column_width - x).max(1.0),
                                         z(MARKDOWN_PROSE_FONT_SIZE),
-                                        z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                                        prose_line_height_px(),
                                         FONT_WEIGHT_REGULAR,
                                         color,
                                     )
@@ -3807,7 +3806,7 @@ impl MarkdownView {
                                     0.0,
                                     (column_width - x0).max(1.0),
                                     z(MARKDOWN_PROSE_FONT_SIZE),
-                                    z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                                    prose_line_height_px(),
                                     FONT_WEIGHT_REGULAR,
                                     palette.muted_text,
                                 ),
@@ -3825,7 +3824,7 @@ impl MarkdownView {
                                 margin_top,
                                 (column_width - x).max(1.0),
                                 z(MARKDOWN_PROSE_FONT_SIZE),
-                                z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                                prose_line_height_px(),
                                 FONT_WEIGHT_REGULAR,
                                 palette.muted_text,
                             )
@@ -3835,7 +3834,7 @@ impl MarkdownView {
                             0.0,
                             column_width,
                             z(MARKDOWN_PROSE_FONT_SIZE),
-                            z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                            prose_line_height_px(),
                             FONT_WEIGHT_REGULAR,
                             palette.prose,
                         ),
@@ -4855,11 +4854,13 @@ impl MarkdownView {
         }
         let line = typewriter_cursor_line(&active.inline.plain, editor.read(cx).cursor());
         let line_px = match active.kind {
-            BlockKind::Code { .. } | BlockKind::FrontMatter => MARKDOWN_CODE_LINE_HEIGHT_PX,
-            BlockKind::Table => MARKDOWN_TABLE_LINE_HEIGHT,
-            _ => MARKDOWN_PROSE_LINE_HEIGHT_PX,
+            BlockKind::Code { .. } | BlockKind::FrontMatter => {
+                z(MARKDOWN_CODE_LINE_HEIGHT_PX)
+            }
+            BlockKind::Table => z(MARKDOWN_TABLE_LINE_HEIGHT),
+            _ => prose_line_height_px(),
         };
-        self.typewriter_scroll_to_line(active.index, line as f32 * z(line_px), cx);
+        self.typewriter_scroll_to_line(active.index, line as f32 * line_px, cx);
     }
 
     fn typewriter_scroll_to_line(
@@ -5927,7 +5928,7 @@ fn block_text_metrics(
                 origin_x: x,
                 font_size: z(MARKDOWN_PROSE_FONT_SIZE),
                 weight: FONT_WEIGHT_REGULAR,
-                line_height: z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                line_height: prose_line_height_px(),
                 wrap_width: Some((column_width - x).max(1.0)),
             }
         }
@@ -5937,7 +5938,7 @@ fn block_text_metrics(
                 origin_x: x,
                 font_size: z(MARKDOWN_PROSE_FONT_SIZE),
                 weight: FONT_WEIGHT_REGULAR,
-                line_height: z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+                line_height: prose_line_height_px(),
                 wrap_width: Some((column_width - x).max(1.0)),
             }
         }
@@ -5974,7 +5975,7 @@ fn block_text_metrics(
             origin_x: 0.0,
             font_size: z(MARKDOWN_PROSE_FONT_SIZE),
             weight: FONT_WEIGHT_REGULAR,
-            line_height: z(MARKDOWN_PROSE_LINE_HEIGHT_PX),
+            line_height: prose_line_height_px(),
             wrap_width: Some(column_width),
         },
     }
@@ -5993,7 +5994,7 @@ fn source_measurement_runs(
     }
     let base_font = |weight: f32, style: FontStyle| Font {
         family: if is_prose_kind(kind) {
-            FONT_FAMILY_UI.into()
+            markdown_family().into()
         } else {
             crate::shell::mono_family().into()
         },
@@ -6067,7 +6068,7 @@ fn editor_style_runs(
         return Vec::new();
     }
     let family: SharedString = if is_prose_kind(kind) {
-        FONT_FAMILY_UI.into()
+        markdown_family().into()
     } else {
         crate::shell::mono_family().into()
     };
@@ -6230,7 +6231,7 @@ fn active_height_with_content(
                 palette,
                 window,
             );
-            rows as f32 * snapped_line_height(z(MARKDOWN_PROSE_LINE_HEIGHT_PX))
+            rows as f32 * snapped_line_height(prose_line_height_px())
         }
         BlockKind::Blockquote => {
             let x = z(MARKDOWN_QUOTE_BAR_WIDTH) + z(MARKDOWN_QUOTE_PADDING_LEFT);
@@ -6245,7 +6246,7 @@ fn active_height_with_content(
                 palette,
                 window,
             );
-            rows as f32 * snapped_line_height(z(MARKDOWN_PROSE_LINE_HEIGHT_PX))
+            rows as f32 * snapped_line_height(prose_line_height_px())
         }
         BlockKind::Quote { inner, .. } => {
             // 高度只由最内层内容决定；竖条与缩进是零高度包装。
@@ -6274,7 +6275,7 @@ fn active_height_with_content(
                 palette,
                 window,
             );
-            rows as f32 * snapped_line_height(z(MARKDOWN_PROSE_LINE_HEIGHT_PX))
+            rows as f32 * snapped_line_height(prose_line_height_px())
         }
         BlockKind::Rule => 0.0,
     }
@@ -6602,7 +6603,7 @@ impl Render for MarkdownView {
                             }
                             use gpui_kit::base::ScrollbarHandle as _;
                             let delta =
-                                event.delta.pixel_delta(px(z(MARKDOWN_PROSE_LINE_HEIGHT_PX)));
+                                event.delta.pixel_delta(px(prose_line_height_px()));
                             let max_y = (list_state.content_size().height
                                 - list_state.viewport_bounds().size.height)
                                 .max(px(0.));
@@ -6704,7 +6705,7 @@ impl Render for MarkdownView {
                         let layout_width_for_prepaint = layout_width.clone();
                         let active_bounds_for_prepaint = active_bounds.clone();
                         let is_active_for_prepaint = is_active;
-                        let inner = div().w_full().max_w(px(z(MARKDOWN_CONTENT_MAX_WIDTH))).child(rendered);
+                        let inner = div().w_full().max_w(px(content_width_px())).child(rendered);
                         let inner = if is_active {
                             inner.on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                                 cx.stop_propagation();
