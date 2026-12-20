@@ -99,6 +99,12 @@ pub struct CustomExport {
 /// 自定义导出命令上限（菜单与设置面板都按这个数截断）。
 pub const CUSTOM_EXPORT_LIMIT: usize = 20;
 
+/// 命令面板最近执行的命令 id 上限（最新在前）。
+pub const RECENT_COMMAND_LIMIT: usize = 20;
+/// 自动保存延迟的合法范围（毫秒）：0 = 关闭，开启时 1–60 秒。
+pub const AUTO_SAVE_DELAY_MAX_MS: u64 = 60_000;
+pub const AUTO_SAVE_DELAY_MIN_MS: u64 = 1_000;
+
 /// `custom_exports` 的容错解析：字段不是数组、某项缺字段或类型不对时
 /// 跳过该项而不是让整个 settings.json 解析失败。
 fn deserialize_custom_exports<'de, D>(deserializer: D) -> Result<Vec<CustomExport>, D::Error>
@@ -178,6 +184,15 @@ pub struct Settings {
     /// 自定义导出命令（「文件 › 导出」子菜单底部逐项列出）。
     #[serde(default, deserialize_with = "deserialize_custom_exports")]
     pub custom_exports: Vec<CustomExport>,
+    /// 命令面板最近执行的命令 id（最新在前，上限 20）。
+    #[serde(default)]
+    pub recent_commands: Vec<String>,
+    /// 停止输入后自动保存的延迟毫秒（0 = 关闭；开启时 1000–60000）。
+    #[serde(default)]
+    pub auto_save_delay_ms: u64,
+    /// 切换到其它应用 / 窗口失焦时自动保存（仅对已保存过的文件生效）。
+    #[serde(default)]
+    pub auto_save_on_blur: bool,
 }
 
 impl Default for Settings {
@@ -193,6 +208,9 @@ impl Default for Settings {
             restore_session: true,
             image_folder: None,
             custom_exports: Vec::new(),
+            recent_commands: Vec::new(),
+            auto_save_delay_ms: 0,
+            auto_save_on_blur: false,
         }
     }
 }
@@ -221,6 +239,18 @@ impl Settings {
         self.custom_exports
             .retain(|entry| !entry.name.trim().is_empty() && !entry.command.trim().is_empty());
         self.custom_exports.truncate(CUSTOM_EXPORT_LIMIT);
+        // 命令面板最近命令：去重、截断。
+        let mut seen_ids = std::collections::HashSet::new();
+        self.recent_commands
+            .retain(|id| !id.trim().is_empty() && seen_ids.insert(id.clone()));
+        self.recent_commands.truncate(RECENT_COMMAND_LIMIT);
+        // 自动保存延迟：0 = 关闭；其余收敛到 1–60 秒（非法值回退关闭）。
+        if self.auto_save_delay_ms != 0 && self.auto_save_delay_ms < AUTO_SAVE_DELAY_MIN_MS {
+            self.auto_save_delay_ms = 0;
+        }
+        if self.auto_save_delay_ms > AUTO_SAVE_DELAY_MAX_MS {
+            self.auto_save_delay_ms = AUTO_SAVE_DELAY_MAX_MS;
+        }
     }
 
     /// 记录一次成功打开或另存为：去重、最新在前、上限 20。
@@ -233,6 +263,13 @@ impl Settings {
     /// 清除最近文件。
     pub fn clear_recent_files(&mut self) {
         self.recent_files.clear();
+    }
+
+    /// 记录一次命令面板执行：去重、最新在前、上限 20。
+    pub fn record_recent_command(&mut self, id: &str) {
+        self.recent_commands.retain(|existing| existing != id);
+        self.recent_commands.insert(0, id.to_string());
+        self.recent_commands.truncate(RECENT_COMMAND_LIMIT);
     }
 
     /// 重命名 / 移动后同步最近文件里的旧路径。
@@ -516,6 +553,63 @@ mod tests {
         let old: Settings =
             serde_json::from_str(r#"{"theme":"light","sidebar_width":300.0}"#).unwrap();
         assert!(old.custom_exports.is_empty());
+    }
+
+    #[test]
+    fn auto_save_and_recent_commands_default_off() {
+        // 旧设置文件没有这些字段：全部按默认值（自动保存关闭、最近命令为空）。
+        let old: Settings =
+            serde_json::from_str(r#"{"theme":"light","sidebar_width":300.0}"#).unwrap();
+        assert!(old.recent_commands.is_empty());
+        assert_eq!(old.auto_save_delay_ms, 0);
+        assert!(!old.auto_save_on_blur);
+    }
+
+    #[test]
+    fn auto_save_fields_roundtrip_and_sanitize() {
+        let mut settings = Settings::default();
+        settings.auto_save_delay_ms = 2_000;
+        settings.auto_save_on_blur = true;
+        settings.record_recent_command("文件/存储");
+        settings.record_recent_command("显示/切换亮暗主题");
+        settings.record_recent_command("文件/存储");
+        assert_eq!(
+            settings.recent_commands,
+            vec!["文件/存储".to_string(), "显示/切换亮暗主题".to_string()]
+        );
+        let json = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, settings);
+        // 越界延迟收敛：低于 1 秒视为关闭、高于 60 秒封顶。
+        let mut low = settings.clone();
+        low.auto_save_delay_ms = 200;
+        low.sanitize();
+        assert_eq!(low.auto_save_delay_ms, 0);
+        let mut high = settings.clone();
+        high.auto_save_delay_ms = 999_999;
+        high.sanitize();
+        assert_eq!(high.auto_save_delay_ms, super::AUTO_SAVE_DELAY_MAX_MS);
+    }
+
+    #[test]
+    fn recent_commands_dedup_and_limit() {
+        let mut settings = Settings::default();
+        for index in 0..super::RECENT_COMMAND_LIMIT + 5 {
+            settings.record_recent_command(&format!("cmd-{index}"));
+        }
+        assert_eq!(settings.recent_commands.len(), super::RECENT_COMMAND_LIMIT);
+        assert_eq!(settings.recent_commands[0], "cmd-24");
+        settings.record_recent_command("cmd-5");
+        assert_eq!(settings.recent_commands.len(), super::RECENT_COMMAND_LIMIT);
+        assert_eq!(settings.recent_commands[0], "cmd-5");
+        assert_eq!(
+            settings
+                .recent_commands
+                .iter()
+                .filter(|id| **id == "cmd-5")
+                .count(),
+            1
+        );
     }
 
     #[test]

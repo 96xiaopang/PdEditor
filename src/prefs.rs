@@ -131,6 +131,7 @@ fn menu_shortcut(action: &crate::menus::NativeAction, mac: bool) -> Option<&'sta
         Link => Some(if mac { "⌘K" } else { "Ctrl+K" }),
         ClearStyles => Some(if mac { "⌘\\" } else { "Ctrl+\\" }),
         ToggleSourceMode => Some(if mac { "⌘/" } else { "Ctrl+/" }),
+        CommandPalette => Some(if mac { "⇧⌘P" } else { "Ctrl+Shift+P" }),
         ToggleSidebar => Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" }),
         ShowFileTree => Some(if mac { "⌃⌘3" } else { "Ctrl+Alt+3" }),
         ShowOutline => Some(if mac { "⌃⌘1" } else { "Ctrl+Alt+1" }),
@@ -173,10 +174,11 @@ pub(crate) fn strip_embedded_shortcut(label: &str) -> String {
     let Some((head, last)) = label.rsplit_once(' ') else {
         return label.to_string();
     };
+    // P：⇧⌘P（命令面板）也以嵌入文案的形式出现在菜单标签里。
     let shortcut_only = !last.is_empty()
         && last
             .chars()
-            .all(|ch| "⌘⌃⌥⇧F0123456789-=[]{}\\,/,.+=`_~".contains(ch))
+            .all(|ch| "⌘⌃⌥⇧FP0123456789-=[]{}\\,/,.+=`_~".contains(ch))
         && last.chars().any(|ch| !"0123456789".contains(ch));
     if shortcut_only {
         head.to_string()
@@ -186,7 +188,7 @@ pub(crate) fn strip_embedded_shortcut(label: &str) -> String {
 }
 
 /// 菜单项动作对应的快捷键显示文本（SetHeading 按级别展开）。
-fn action_shortcut(action: &crate::menus::NativeAction, mac: bool) -> Option<&'static str> {
+pub(crate) fn action_shortcut(action: &crate::menus::NativeAction, mac: bool) -> Option<&'static str> {
     use crate::menus::NativeAction::*;
     if let SetHeading(level) = action {
         let index = level.map(|value| value as usize).unwrap_or(0);
@@ -415,9 +417,12 @@ mod tests {
         assert_eq!(strip_embedded_shortcut("专注模式 F8"), "专注模式");
         assert_eq!(strip_embedded_shortcut("打字机模式 F9"), "打字机模式");
         assert_eq!(strip_embedded_shortcut("在文件中搜索 ⇧⌘F"), "在文件中搜索");
+        assert_eq!(strip_embedded_shortcut("命令面板 ⇧⌘P"), "命令面板");
         assert_eq!(strip_embedded_shortcut("新建"), "新建");
         assert_eq!(strip_embedded_shortcut("1 级标题"), "1 级标题");
         assert_eq!(strip_embedded_shortcut("偏好设置… ⌘,"), "偏好设置…");
         assert_eq!(strip_embedded_shortcut("Markdown 语法参考"), "Markdown 语法参考");
+        // 纯大写词（如 LaTeX）不是快捷键 token：不剥。
+        assert_eq!(strip_embedded_shortcut("LaTeX…"), "LaTeX…");
     }
 }

@@ -28,6 +28,14 @@ MathJax 3（`tex-svg.js` 编译期嵌入，见 `assets/mathjax/`）在常驻的�
 
 每个窗口一棵 `Workbench` 根视图（标签、侧边栏、查找条等都是窗口局部状态）；全局共享状态集中在 `AppState`（gpui `Global`）：设置、崩溃快照索引、窗口注册表、未命名文档计数、pandoc 探测缓存、退出流程队列。macOS 原生菜单栏是应用级的，`Workbench` 在窗口激活变化时按焦点窗口的状态重建菜单。主题切换的圆形扩散动画只在触发窗口发生。
 
+### 命令面板（`src/command_palette.rs`）
+
+`⇧⌘P` 的浮层。命令列表与原生菜单**同一份数据**：`menus::native_menus()` 展开（含子菜单路径与启用状态，disabled 条目不出现），mac 另补应用菜单条目，再加一条不在菜单里的内置命令「切换亮暗主题」。执行 = 关闭面板后用 `window.dispatch_action` 派发与菜单项相同的动作实例（`boxed_native_action` 与 `native_action_menu_item` 一一对应，改动菜单动作时两处要同步）。打开期间按键由面板拦截器仲裁：只放行输入框编辑按键，其余（`⌘1`、`F8`、`⌘P`…）全部吞掉。匹配按「前缀 > 词边界 > 子序列」排序，同级里最近使用过的排最前（`settings.json` 的 `recent_commands`，上限 20）。**新增菜单命令时**在 `command_palette.rs::keywords_for` 里补关键词（中英文手册词，如"主题 深色 浅色 dark light"），否则命令只能按名称与菜单路径搜到；快捷键文案沿用 `prefs::action_shortcut`。
+
+### 自动保存（`src/auto_save.rs`）
+
+默认关闭。两个触发点：① 停止输入 `auto_save_delay_ms` 毫秒（编辑事件里 `note_doc_edited` 记录每文档最后修改时间并排程延迟检查，到点收集已超时且有路径的脏文档）；② 窗口失焦 / 应用失活（挂在既有失焦快照钩子上，`auto_save_on_blur` 开启时生效；测试钩子 `⌃⌥⇧Q` 直接调用同一处理函数）。两条路径都先在后台线程做可写检测与外部修改冲突检测（磁盘内容 ≠ 保存态内容即冲突，口径与既有外部修改处理一致），通过后才走现有保存流程 `write_doc`。规则：未命名文档绝不保存也不弹另存为；只读 / 文件消失跳过并每文档只提示一次；冲突静默跳过、保持未保存状态。
+
 ### 会话与崩溃快照（`src/session.rs`）
 
 `session.json`（v2 多窗口格式，兼容读 v1）记录每个窗口的矩形、标签顺序、活动标签、查看模式与侧边栏面板；正常退出写 `clean: true`，运行期间任何窗口状态变化都会整体重写。崩溃快照：每个有未保存修改的文档每 20 秒原子写入 `snapshots/`（全局一个定时器），`snapshots/index.json` 记录哈希；启动时若上次非正常退出且存在与保存态不同的快照，弹恢复对话框。快照 7 天后清理。
@@ -63,7 +71,7 @@ MathJax 3（`tex-svg.js` 编译期嵌入，见 `assets/mathjax/`）在常驻的�
 | `PD_EDITOR_TEST_NO_PANDOC=1` | 强制当作未安装 pandoc |
 | `PD_EDITOR_TEST_MOVE_TARGET=<目录>` | "移到…"跳过系统文件夹选择面板 |
 | `PD_EDITOR_TEST_RECENT=<文件>` / `PD_EDITOR_TEST_ACTIVATE_ID=<id>` | 绑定最近文件 / 窗口文档数据动作（需 TEST_HOOKS） |
-| （TEST_HOOKS 下无变量） | `⌃⌥⇧0` 焦点循环到下一个窗口、`⌃⌥⇧1` 公式块 |
+| （TEST_HOOKS 下无变量） | `⌃⌥⇧0` 焦点循环到下一个窗口、`⌃⌥⇧1` 公式块、`⌃⌥⇧Q` 触发「失焦自动保存」同一处理函数 |
 
 ### gpui-kit driver（仅 debug 构建）
 

@@ -374,6 +374,7 @@ pub enum NativeAction {
     ResizeTable,
     // 显示
     ToggleSourceMode,
+    CommandPalette,
     ToggleSidebar,
     ShowFileTree,
     ShowOutline,
@@ -663,6 +664,7 @@ fn view_menu(state: &NativeMenuState) -> NativeMenu {
     NativeMenu {
         name: "显示",
         items: vec![
+            native_item(CommandPalette, label_or("命令面板 ⇧⌘P", "命令面板")),
             native_item_with(
                 ToggleSourceMode,
                 "源代码模式",
@@ -1659,6 +1661,7 @@ mod native_menu_tests {
         assert_eq!(
             menu_labels(&menus[4]),
             vec![
+                "命令面板 ⇧⌘P",
                 "源代码模式",
                 "──",
                 "显示/隐藏侧边栏",
@@ -1677,50 +1680,55 @@ mod native_menu_tests {
                 "全屏"
             ]
         );
+        // 第一项是命令面板（始终可用，不勾选）。
         let (action, _, checked, disabled) = item(&menus[4].items[0]);
+        assert_eq!(*action, NativeAction::CommandPalette);
+        assert!(!checked);
+        assert!(!disabled);
+        let (action, _, checked, disabled) = item(&menus[4].items[1]);
         assert_eq!(*action, NativeAction::ToggleSourceMode);
         assert!(checked);
         assert!(!disabled);
-        let (_, _, checked, _) = item(&menus[4].items[3]);
-        assert!(!checked, "侧边栏不可见时文件树不打勾");
         let (_, _, checked, _) = item(&menus[4].items[4]);
+        assert!(!checked, "侧边栏不可见时文件树不打勾");
+        let (_, _, checked, _) = item(&menus[4].items[5]);
         assert!(!checked);
-        let (_, _, checked, _) = item(&menus[4].items[10]);
+        let (_, _, checked, _) = item(&menus[4].items[11]);
         assert!(!checked, "字数统计面板未打开不打勾");
-        let (_, _, checked, _) = item(&menus[4].items[15]);
+        let (_, _, checked, _) = item(&menus[4].items[16]);
         assert!(checked, "全屏应打勾");
         // 专注 / 打字机模式：所见即所得的 Markdown 可用且默认不勾选。
-        assert!(!item(&menus[4].items[12]).3);
         assert!(!item(&menus[4].items[13]).3);
+        assert!(!item(&menus[4].items[14]).3);
 
         // 非 Markdown 文档：源代码模式置灰且不勾选。
         let mut state = base_state();
         state.active_is_markdown = false;
         state.is_source_mode = true;
         let menus = native_menus(&state);
-        let (_, _, checked, disabled) = item(&menus[4].items[0]);
+        let (_, _, checked, disabled) = item(&menus[4].items[1]);
         assert!(disabled);
         assert!(checked, "勾选态按当前模式输出，由置灰表达不可用");
         let mut state = NativeMenuState::default();
         state.sidebar_visible = true;
         let menus = native_menus(&state);
-        assert!(item(&menus[4].items[0]).3);
-        assert!(item(&menus[4].items[2]).2, "侧边栏可见应打勾");
-        assert!(item(&menus[4].items[3]).2, "侧边栏可见且面板为文件树应打勾");
-        assert!(!item(&menus[4].items[4]).2, "面板为文件树时大纲不打勾");
-        assert!(!item(&menus[4].items[15]).2, "全屏默认不勾选");
+        assert!(item(&menus[4].items[1]).3);
+        assert!(item(&menus[4].items[3]).2, "侧边栏可见应打勾");
+        assert!(item(&menus[4].items[4]).2, "侧边栏可见且面板为文件树应打勾");
+        assert!(!item(&menus[4].items[5]).2, "面板为文件树时大纲不打勾");
+        assert!(!item(&menus[4].items[16]).2, "全屏默认不勾选");
         // 默认状态（无文档）：专注 / 打字机模式置灰。
-        assert!(item(&menus[4].items[12]).3);
         assert!(item(&menus[4].items[13]).3);
+        assert!(item(&menus[4].items[14]).3);
 
         // 面板为大纲：文件树不打勾，大纲打勾；字数统计面板打开打勾
         let mut state = base_state();
         state.sidebar_panel_is_outline = true;
         state.word_count_open = true;
         let menus = native_menus(&state);
-        assert!(!item(&menus[4].items[3]).2);
-        assert!(item(&menus[4].items[4]).2);
-        assert!(item(&menus[4].items[10]).2);
+        assert!(!item(&menus[4].items[4]).2);
+        assert!(item(&menus[4].items[5]).2);
+        assert!(item(&menus[4].items[11]).2);
     }
 
     #[test]
@@ -2054,7 +2062,7 @@ mod native_menu_tests {
         assert!(checked, "B 开着专注模式");
         // 焦点切到 A：源代码模式打勾、专注模式置灰、二级标题打勾（A 的状态）。
         let menus = native_menus(&state_a);
-        let (.., checked, _) = item(&menus[4].items[0]);
+        let (.., checked, _) = item(&menus[4].items[1]);
         assert!(checked, "A 处于源码模式");
         let focus_item = &menus[4]
             .items

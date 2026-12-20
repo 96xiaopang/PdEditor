@@ -1,5 +1,7 @@
 mod app;
+mod auto_save;
 mod bgtest;
+mod command_palette;
 mod document;
 mod editor;
 mod export;
@@ -22,18 +24,19 @@ use std::path::PathBuf;
 
 use app::{
     ActivateDocumentAction, Bold, ClearRecentFiles, ClearStyles, CloseAllTabs, CloseTab, CloseWindow,
-    Code, CopyAsHtml, CopyAsMarkdown, CopyAsPlainText, CustomExportAction, DeleteActive, DeleteEntry,
-    DemoteHeading, ExportHtml, ExportPdf, ExportImage, Find, FindNext, FindPrev, FocusWindowAction,
-    ImportFromTestPath, IndentMore, InsertFrontMatter, InsertImage, InsertParagraphAbove,
-    InsertParagraphBelow, InsertRule, InsertTable, Italic, Link, MinimizeWindow, MoveActive,
-    NewFile, NewWindow, NextTab, OutdentList, Print, OpenEntry, OpenFile, OpenFolder,
-    OpenRecentFileAction, PasteImage, PrevTab, PromoteHeading, QuickOpen, Quit, RenameActive,
-    RenameEntry, Replace, ResizeTable, RevealActiveInFinder, SaveAll, SaveAs, SaveFile,
-    SearchInFiles, SelectLine, SelectNextEntry, SelectParagraph, SelectPrevEntry, SetHeadingAction,
-    OpenSettings, ShowFileTree, ShowOutline, Strikethrough, TaskDone, TaskToggle, TaskUndone,
-    ToggleBulletList, ToggleCodeBlock, ToggleFocusMode, ToggleFullscreen, ToggleMathBlock,
-    ToggleOrderedList, ToggleQuote, ToggleSidebar, ToggleSourceMode, ToggleTaskList, ToggleTheme,
-    ToggleTypewriterMode, ToggleWordCount, ZoomIn, ZoomOut, ZoomReset, ZoomWindow,
+    Code, CommandPalette, CopyAsHtml, CopyAsMarkdown, CopyAsPlainText, CustomExportAction,
+    DeleteActive, DeleteEntry, DemoteHeading, ExportHtml, ExportPdf, ExportImage, Find, FindNext,
+    FindPrev, FocusWindowAction, ImportFromTestPath, IndentMore, InsertFrontMatter, InsertImage,
+    InsertParagraphAbove, InsertParagraphBelow, InsertRule, InsertTable, Italic, Link,
+    MinimizeWindow, MoveActive, NewFile, NewWindow, NextTab, OutdentList, Print, OpenEntry,
+    OpenFile, OpenFolder, OpenRecentFileAction, PasteImage, PrevTab, PromoteHeading, QuickOpen,
+    Quit, RenameActive, RenameEntry, Replace, ResizeTable, RevealActiveInFinder, SaveAll, SaveAs,
+    SaveFile, SearchInFiles, SelectLine, SelectNextEntry, SelectParagraph, SelectPrevEntry,
+    SetHeadingAction, OpenSettings, ShowFileTree, ShowOutline, Strikethrough, TaskDone, TaskToggle,
+    TaskUndone, ToggleBulletList, ToggleCodeBlock, ToggleFocusMode, ToggleFullscreen,
+    ToggleMathBlock, ToggleOrderedList, ToggleQuote, ToggleSidebar, ToggleSourceMode,
+    ToggleTaskList, ToggleTheme, ToggleTypewriterMode, ToggleWordCount, ZoomIn,
+    ZoomOut, ZoomReset, ZoomWindow,
 };
 use gpui_kit::assets::AllAssets;
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
@@ -178,6 +181,11 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-o", OpenFile, Some("Workspace")),
             KeyBinding::new("cmd-alt-shift-o", OpenFolder, Some("Workspace")),
             KeyBinding::new("cmd-shift-o", QuickOpen, Some("Workspace")),
+            // 命令面板 ⇧⌘P：注册折叠形态 cmd-P（macOS 会把 shift 折进键名，真键盘上
+            // 以 cmd-P 到达；driver 合成按键则按 cmd-shift-p 到达），两种形态都绑定。
+            // 与打印 ⌘P 是不同的 keystroke，⇧⌘P 不会触发打印。
+            KeyBinding::new("cmd-shift-p", CommandPalette, Some("Workspace")),
+            KeyBinding::new("cmd-P", CommandPalette, Some("Workspace")),
             KeyBinding::new("cmd-s", SaveFile, Some("Workspace")),
             KeyBinding::new("cmd-alt-shift-s", SaveAs, Some("Workspace")),
             // 打印 ⌘P（编辑器聚焦时由其拦截器放行给工作区动作；偏好设置浮层打开时被吞掉）。
@@ -215,6 +223,7 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-o", OpenFile, Some("Workspace")),
             KeyBinding::new("ctrl-alt-shift-o", OpenFolder, Some("Workspace")),
             KeyBinding::new("ctrl-shift-o", QuickOpen, Some("Workspace")),
+            KeyBinding::new("ctrl-shift-p", CommandPalette, Some("Workspace")),
             KeyBinding::new("ctrl-s", SaveFile, Some("Workspace")),
             KeyBinding::new("ctrl-alt-shift-s", SaveAs, Some("Workspace")),
             KeyBinding::new("ctrl-p", Print, Some("Workspace")),
@@ -486,6 +495,13 @@ fn bind_keys(cx: &mut App) {
         bindings.push(KeyBinding::new(
             "ctrl-alt-shift-0",
             app::FocusNextWindow,
+            Some("TestHooks"),
+        ));
+        // 自动保存「失焦保存」的测试钩子：直接调用与窗口失焦同一个处理函数
+        // （后台模式下窗口不会真正失焦，端到端验证用）。
+        bindings.push(KeyBinding::new(
+            "ctrl-alt-shift-q",
+            app::TriggerBlurAutoSave,
             Some("TestHooks"),
         ));
 

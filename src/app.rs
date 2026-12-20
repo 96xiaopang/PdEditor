@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -32,7 +32,9 @@ use gpui_kit::*;
 use crate::document::{
     self, DocKind, LineEndings, OpenDoc, language_for_path, load_text_file,
 };
+use crate::auto_save;
 use crate::bgtest;
+use crate::command_palette::{self, Command, CommandAction};
 use crate::editor::{EditorHandle, ViewMode};
 use crate::markdown::model::BlockId;
 use crate::export;
@@ -161,6 +163,11 @@ actions!(
         ZoomReset,
         ToggleFocusMode,
         ToggleTypewriterMode,
+        // 命令面板（⇧⌘P）
+        CommandPalette,
+        // 自动保存「失焦保存」的测试钩子（PD_EDITOR_TEST_HOOKS 下 ⌃⌥⇧Q）：
+        // 直接调用与窗口失焦同一个处理函数，后台模式验证用。
+        TriggerBlurAutoSave,
         // 编辑菜单：跨文件搜索
         SearchInFiles
     ]
@@ -253,6 +260,18 @@ struct QuickOpenState {
     results: Vec<usize>,
     selected: usize,
     loading: bool,
+    _subs: Vec<Subscription>,
+}
+
+/// 命令面板浮层的会话级状态（关闭即丢弃）。
+struct PaletteState {
+    input: Entity<InputState>,
+    query: String,
+    /// 打开时构建的命令列表（来自同一份菜单数据 + 内置命令）。
+    commands: Rc<Vec<Command>>,
+    /// 排序后的命令下标（ranked 的结果）。
+    results: Vec<usize>,
+    selected: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -463,6 +482,111 @@ fn gpui_menu_entry(entry: NativeMenuEntry) -> MenuItem {
     }
 }
 
+/// NativeAction → 动作实例（Box<dyn Action>）。命令面板执行命令时用
+/// `window.dispatch_action` 派发同一实例，与菜单点击走同一套处理路径。
+/// 与 `native_action_menu_item` 保持一一对应（os_action 六项按输入动作实例派发）。
+fn boxed_native_action(action: &NativeAction) -> Box<dyn Action> {
+    match action {
+        NativeAction::Undo => Box::new(InputUndo),
+        NativeAction::Redo => Box::new(InputRedo),
+        NativeAction::Cut => Box::new(InputCut),
+        NativeAction::Copy => Box::new(InputCopy),
+        NativeAction::Paste => Box::new(InputPaste),
+        NativeAction::SelectAll => Box::new(InputSelectAll),
+        NativeAction::NewFile => Box::new(NewFile),
+        NativeAction::NewWindow => Box::new(NewWindow),
+        NativeAction::CloseWindow => Box::new(CloseWindow),
+        NativeAction::FocusWindow(window_id) => Box::new(FocusWindowAction {
+            window_id: *window_id,
+        }),
+        NativeAction::OpenFile => Box::new(OpenFile),
+        NativeAction::OpenFolder => Box::new(OpenFolder),
+        NativeAction::OpenRecentFile(path) => Box::new(OpenRecentFileAction {
+            path: path.clone(),
+        }),
+        NativeAction::ClearRecentFiles => Box::new(ClearRecentFiles),
+        NativeAction::QuickOpen => Box::new(QuickOpen),
+        NativeAction::RevealInFinder => Box::new(RevealActiveInFinder),
+        NativeAction::RenameActive => Box::new(RenameActive),
+        NativeAction::MoveActive => Box::new(MoveActive),
+        NativeAction::DeleteActive => Box::new(DeleteActive),
+        NativeAction::CloseTab => Box::new(CloseTab),
+        NativeAction::CloseAllTabs => Box::new(CloseAllTabs),
+        NativeAction::SaveFile => Box::new(SaveFile),
+        NativeAction::SaveAs => Box::new(SaveAs),
+        NativeAction::SaveAll => Box::new(SaveAll),
+        NativeAction::ExportHtml => Box::new(ExportHtml),
+        NativeAction::ExportPdf => Box::new(ExportPdf),
+        NativeAction::ExportImage => Box::new(ExportImage),
+        NativeAction::ExportPandoc(format) => Box::new(ExportPandocAction {
+            format: *format,
+        }),
+        NativeAction::CustomExport(index) => Box::new(CustomExportAction { index: *index }),
+        NativeAction::ImportPandoc(kind) => Box::new(ImportPandocAction { kind: *kind }),
+        NativeAction::Print => Box::new(Print),
+        NativeAction::Quit => Box::new(Quit),
+        NativeAction::CopyAsPlainText => Box::new(CopyAsPlainText),
+        NativeAction::CopyAsMarkdown => Box::new(CopyAsMarkdown),
+        NativeAction::CopyAsHtml => Box::new(CopyAsHtml),
+        NativeAction::Find => Box::new(Find),
+        NativeAction::FindNext => Box::new(FindNext),
+        NativeAction::FindPrev => Box::new(FindPrev),
+        NativeAction::Replace => Box::new(Replace),
+        NativeAction::SearchInFiles => Box::new(SearchInFiles),
+        NativeAction::InsertTable => Box::new(InsertTable),
+        NativeAction::Bold => Box::new(Bold),
+        NativeAction::Italic => Box::new(Italic),
+        NativeAction::Strikethrough => Box::new(Strikethrough),
+        NativeAction::Code => Box::new(Code),
+        NativeAction::Highlight => Box::new(Highlight),
+        NativeAction::Link => Box::new(Link),
+        NativeAction::InsertImage => Box::new(InsertImage),
+        NativeAction::PasteImage => Box::new(PasteImage),
+        NativeAction::ClearStyles => Box::new(ClearStyles),
+        NativeAction::SelectParagraph => Box::new(SelectParagraph),
+        NativeAction::SelectLine => Box::new(SelectLine),
+        NativeAction::SetHeading(level) => Box::new(SetHeadingAction { level: *level }),
+        NativeAction::PromoteHeading => Box::new(PromoteHeading),
+        NativeAction::DemoteHeading => Box::new(DemoteHeading),
+        NativeAction::ToggleQuote => Box::new(ToggleQuote),
+        NativeAction::ToggleBulletList => Box::new(ToggleBulletList),
+        NativeAction::ToggleOrderedList => Box::new(ToggleOrderedList),
+        NativeAction::ToggleTaskList => Box::new(ToggleTaskList),
+        NativeAction::ToggleCodeBlock => Box::new(ToggleCodeBlock),
+        NativeAction::ToggleMathBlock => Box::new(ToggleMathBlock),
+        NativeAction::TaskToggle => Box::new(TaskToggle),
+        NativeAction::TaskDone => Box::new(TaskDone),
+        NativeAction::TaskUndone => Box::new(TaskUndone),
+        NativeAction::IndentMore => Box::new(IndentMore),
+        NativeAction::OutdentList => Box::new(OutdentList),
+        NativeAction::InsertParagraphAbove => Box::new(InsertParagraphAbove),
+        NativeAction::InsertParagraphBelow => Box::new(InsertParagraphBelow),
+        NativeAction::InsertRule => Box::new(InsertRule),
+        NativeAction::InsertFrontMatter => Box::new(InsertFrontMatter),
+        NativeAction::ResizeTable => Box::new(ResizeTable),
+        NativeAction::ToggleSourceMode => Box::new(ToggleSourceMode),
+        NativeAction::CommandPalette => Box::new(CommandPalette),
+        NativeAction::ToggleSidebar => Box::new(ToggleSidebar),
+        NativeAction::ShowFileTree => Box::new(ShowFileTree),
+        NativeAction::ShowOutline => Box::new(ShowOutline),
+        NativeAction::ToggleWordCount => Box::new(ToggleWordCount),
+        NativeAction::ZoomIn => Box::new(ZoomIn),
+        NativeAction::ZoomOut => Box::new(ZoomOut),
+        NativeAction::ZoomReset => Box::new(ZoomReset),
+        NativeAction::ToggleFocusMode => Box::new(ToggleFocusMode),
+        NativeAction::ToggleTypewriterMode => Box::new(ToggleTypewriterMode),
+        NativeAction::ToggleFullscreen => Box::new(ToggleFullscreen),
+        NativeAction::MinimizeWindow => Box::new(MinimizeWindow),
+        NativeAction::ZoomWindow => Box::new(ZoomWindow),
+        NativeAction::PrevTab => Box::new(PrevTab),
+        NativeAction::NextTab => Box::new(NextTab),
+        NativeAction::ActivateDocument(id) => Box::new(ActivateDocumentAction { id: *id }),
+        NativeAction::About => Box::new(ShowAbout),
+        NativeAction::MarkdownReference => Box::new(MarkdownReference),
+        NativeAction::OpenSettings => Box::new(OpenSettings),
+    }
+}
+
 fn native_action_menu_item(action: NativeAction, label: String) -> MenuItem {
     match action {
         NativeAction::Undo => MenuItem::os_action(label, InputUndo, OsAction::Undo),
@@ -541,6 +665,7 @@ fn native_action_menu_item(action: NativeAction, label: String) -> MenuItem {
         NativeAction::InsertFrontMatter => MenuItem::action(label, InsertFrontMatter),
         NativeAction::ResizeTable => MenuItem::action(label, ResizeTable),
         NativeAction::ToggleSourceMode => MenuItem::action(label, ToggleSourceMode),
+        NativeAction::CommandPalette => MenuItem::action(label, CommandPalette),
         NativeAction::ToggleSidebar => MenuItem::action(label, ToggleSidebar),
         NativeAction::ShowFileTree => MenuItem::action(label, ShowFileTree),
         NativeAction::ShowOutline => MenuItem::action(label, ShowOutline),
@@ -613,6 +738,10 @@ pub struct Workbench {
     quick_open_scanning: bool,
     quick_open_generation: u64,
     _quick_open_interceptor: Option<Subscription>,
+    /// 命令面板浮层（⇧⌘P）；None = 关闭。
+    palette: Option<PaletteState>,
+    /// 命令面板按键拦截器（浮层打开时接管全部按键，先于快速打开注册）。
+    _palette_interceptor: Option<Subscription>,
     /// 保存全部：逐个保存/另存为的剩余文档 id 队列。
     save_all_queue: Vec<u64>,
     /// 菜单「重新命名…」等待资源管理器行出现后进入树内编辑。
@@ -667,6 +796,12 @@ pub struct Workbench {
     /// 该字段不编译。
     #[cfg(not(target_os = "macos"))]
     menu_bar: Option<Entity<AppMenuBar>>,
+    /// 自动保存：每个文档最后一次修改的时间（延迟触发的判定基准）。
+    last_doc_edit: HashMap<u64, Instant>,
+    /// 自动保存延迟定时器是否已排程（本窗口共用一个）。
+    auto_save_scheduled: bool,
+    /// 自动保存因只读 / 文件消失被跳过后已提示过的文档（每文档只提示一次）。
+    auto_save_warned: HashSet<u64>,
     /// 「启动时显示侧边栏」的覆盖值：偏好设置开关写入（只影响下次启动，
     /// 不改变当前窗口）；其余路径（⇧⌘L、面板切换、程序化打开）保持既有行为，
     /// 设置跟随当前侧边栏状态。
@@ -730,6 +865,19 @@ impl Workbench {
                 cx.stop_propagation();
             }
         });
+        let palette_weak = cx.entity().downgrade();
+        // 命令面板拦截器紧跟偏好设置之后注册（先于快速打开 / 查找 / 搜索 / 编辑器）：
+        // 面板打开时由它仲裁按键——放行输入框编辑按键，其余一律吞掉，
+        // 保证面板打开期间文档不被其它按键改动。
+        let palette_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(this) = palette_weak.upgrade() else {
+                return;
+            };
+            let handled = this.update(cx, |this, cx| this.handle_palette_key(event, window, cx));
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let quick_open_weak = cx.entity().downgrade();
         let quick_open_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             let Some(this) = quick_open_weak.upgrade() else {
@@ -789,6 +937,8 @@ impl Workbench {
             quick_open_scanning: false,
             quick_open_generation: 0,
             _quick_open_interceptor: Some(quick_open_interceptor),
+            palette: None,
+            _palette_interceptor: Some(palette_interceptor),
             save_all_queue: Vec::new(),
             pending_explorer_rename: None,
             rename_dialog: None,
@@ -819,19 +969,24 @@ impl Workbench {
             sidebar_visible_override: None,
             #[cfg(not(target_os = "macos"))]
             menu_bar: None,
+            last_doc_edit: HashMap::new(),
+            auto_save_scheduled: false,
+            auto_save_warned: HashSet::new(),
         };
 
         cx.observe_window_bounds(window, |this, window, _cx| {
             this.last_window_bounds = Some(window.window_bounds());
         })
         .detach();
-        // 窗口失焦 / 隐藏时立刻把有改动的文档写入崩溃快照；获得焦点时接管菜单栏
-        // （原生菜单栏是应用级的，始终对应焦点窗口的状态）。
+        // 窗口失焦 / 隐藏时立刻把有改动的文档写入崩溃快照；开启「失焦时自动保存」
+        // 时顺带保存本窗口有路径的未保存文档（沿用同一个失焦钩子）。
+        // 获得焦点时接管菜单栏（原生菜单栏是应用级的，始终对应焦点窗口的状态）。
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_menus(window, cx);
             } else {
                 this.write_snapshots_now(cx);
+                this.auto_save_on_window_deactivated(window, cx);
             }
         })
         .detach();
@@ -6131,6 +6286,453 @@ impl Workbench {
         self.open_path(path, window, cx);
     }
 
+    // ---- 命令面板（⇧⌘P） ----
+
+    /// 打开命令面板：先关掉其它浮层（偏好设置 / 快速打开 / 查找条 / 标签下拉），
+    /// 用当前菜单状态构建命令列表，焦点落到面板输入框（编辑器随之失焦，
+    /// 所见即所得视图的按键处理随之失效）。未保存对话框出现时不抢焦点。
+    pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.palette.is_some() {
+            if let Some(input) = self.palette.as_ref().map(|state| state.input.clone()) {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            }
+            return;
+        }
+        if self.prefs.is_some() {
+            self.close_prefs(window, cx);
+        }
+        if self.quick_open.is_some() {
+            self.close_quick_open(window, cx);
+        }
+        if self.find.is_some() {
+            self.close_find_bar(window, cx);
+        }
+        self.tabs_dropdown = false;
+
+        let menu_state = self.menu_state(window, cx);
+        let mac = cx.platform_info().is_mac();
+        let commands = Rc::new(command_palette::collect_commands(&menu_state, mac));
+        log::info!("命令面板已打开: 可用命令 {} 条", commands.len());
+        let recent = cx.global::<AppState>().settings.recent_commands.clone();
+        let results = command_palette::ranked(&commands, "", &recent);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .context_menu(false)
+                .placeholder("输入命令名、菜单路径或关键词…")
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.on_palette_query_changed(input, cx),
+                InputEvent::PressEnter { .. } => this.execute_palette_selected(window, cx),
+                _ => {}
+            },
+        );
+        self.palette = Some(PaletteState {
+            input: input.clone(),
+            query: String::new(),
+            commands,
+            results,
+            selected: 0,
+            _subs: vec![sub],
+        });
+        // 焦点必须离开编辑器（隔离按键），延后落到面板输入框。
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(input) = this.palette.as_ref().map(|state| state.input.clone()) {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_none() {
+            return;
+        }
+        // 焦点回到打开前的位置（编辑器光标行列不变——编辑器只是失焦，没有被动过）。
+        if self.workspace.active.is_some() {
+            self.restore_editor_focus(window, cx);
+        } else {
+            self.focus_root(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 命令面板打开时的按键仲裁（先于快速打开 / 查找 / 搜索 / 编辑器拦截器执行）：
+    /// - Esc 关闭；↑ / ↓ 移动选中；
+    /// - 输入框聚焦时放行编辑按键（打字 / 光标 / 回车 / 撤销 / 剪贴板）；
+    /// - 其余按键一律吞掉——⌘1、F8、⌘P、⌘S 都不能落到文档（文档字节不变）。
+    fn handle_palette_key(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(palette) = self.palette.as_ref() else {
+            return false;
+        };
+        // kit 对话框（未保存确认等）打开期间全部放行：对话框在最上层。
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let modifiers = &event.keystroke.modifiers;
+        let cmd = if cx.platform_info().is_mac() {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+        if key == "escape" && !cmd {
+            self.close_command_palette(window, cx);
+            return true;
+        }
+        if !cmd && !modifiers.alt && !modifiers.function {
+            match key {
+                "up" => {
+                    self.move_palette_selection(-1, cx);
+                    return true;
+                }
+                "down" => {
+                    self.move_palette_selection(1, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let input_focused = palette
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if input_focused {
+            // 输入框编辑按键放行：普通字符（含 shift）、光标 / 删除、回车。
+            let plain = !modifiers.platform
+                && !modifiers.control
+                && !modifiers.alt
+                && !modifiers.function;
+            if plain
+                && (event.keystroke.key_char.is_some()
+                    || matches!(
+                        key,
+                        "enter" | "backspace" | "delete" | "left" | "right" | "home" | "end"
+                    ))
+            {
+                return false;
+            }
+            // 剪贴板与撤销交给输入框（⇧⌘Z 也属于撤销）。
+            if cmd && !modifiers.alt && key == "z"
+                || cmd && !modifiers.alt && !modifiers.shift && matches!(key, "c" | "v" | "x" | "a")
+            {
+                return false;
+            }
+        }
+        // 其余按键一律吞掉。
+        true
+    }
+
+    fn move_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.palette.as_ref().map_or(0, |state| state.results.len());
+        if len == 0 {
+            return;
+        }
+        if let Some(state) = self.palette.as_mut() {
+            let current = state.selected as isize;
+            let next = (current + delta).rem_euclid(len as isize) as usize;
+            state.selected = next;
+        }
+        cx.notify();
+    }
+
+    fn on_palette_query_changed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let query = input.read(cx).value().to_string();
+        if let Some(state) = self.palette.as_mut() {
+            state.query = query;
+            state.selected = 0;
+            let recent = cx.global::<AppState>().settings.recent_commands.clone();
+            let commands = state.commands.clone();
+            let query = state.query.clone();
+            state.results = command_palette::ranked(&commands, &query, &recent);
+        }
+        cx.notify();
+    }
+
+    /// 执行选中的命令：记录最近使用（持久化到 settings.json）→ 先关闭面板（焦点
+    /// 回到打开前的位置）→ 延后派发与菜单项完全相同的动作实例（同一套 menu_flags
+    /// 条件挂载；焦点已恢复，os_action 六项也落在编辑器上）。
+    fn execute_palette_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((action, id)) = self.palette.as_ref().and_then(|state| {
+            let &index = state.results.get(state.selected)?;
+            state
+                .commands
+                .get(index)
+                .map(|command| (command.action.clone(), command.id.clone()))
+        }) else {
+            return;
+        };
+        {
+            let global = cx.global_mut::<AppState>();
+            global.settings.record_recent_command(&id);
+            crate::settings::save(&global.settings);
+        }
+        let boxed = match &action {
+            CommandAction::ToggleTheme => Box::new(ToggleTheme) as Box<dyn Action>,
+            CommandAction::Menu(native) => boxed_native_action(native),
+        };
+        self.close_command_palette(window, cx);
+        window.defer(cx, move |window, cx| {
+            window.dispatch_action(boxed, cx);
+        });
+    }
+
+    /// 命令面板浮层：顶部约 12% 高度居中，宽 min(640, 窗口宽 − 80)；
+    /// 输入框（搜索图标 + 清空按钮）→ 结果列表（最多约 12 行，超出内部滚动）
+    /// → 底部按键提示。
+    fn render_command_palette(
+        &self,
+        window: &Window,
+        palette: &'static theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(state) = self.palette.as_ref() else {
+            return div().into_any_element();
+        };
+        let viewport = window.viewport_size();
+        let card_width = px(640.).min(viewport.width - px(80.));
+        let top = viewport.height * 0.12;
+        let backdrop_alpha = if palette.is_dark { 0.45 } else { 0.28 };
+        let query = state.query.clone();
+
+        // 名字按字符分组渲染：命中的字符用强调色加粗。
+        let render_name = |name: &str, positions: &[usize]| {
+            let matched: HashSet<usize> = positions.iter().copied().collect();
+            let mut groups: Vec<(String, bool)> = Vec::new();
+            for (index, ch) in name.chars().enumerate() {
+                match groups.last_mut() {
+                    Some((text, is_match)) if *is_match == matched.contains(&index) => {
+                        text.push(ch)
+                    }
+                    _ => groups.push((ch.to_string(), matched.contains(&index))),
+                }
+            }
+            div()
+                .flex()
+                .flex_row()
+                .min_w(px(0.))
+                .max_w(relative(0.62))
+                .truncate()
+                .children(groups.into_iter().map(|(text, is_match)| {
+                    div()
+                        .when(is_match, |el| {
+                            el.text_color(palette.accent)
+                                .font_weight(FontWeight::BOLD)
+                        })
+                        .child(text)
+                }))
+        };
+
+        let rows: Vec<AnyElement> = if state.results.is_empty() {
+            vec![div()
+                .px(px(14.))
+                .py(px(18.))
+                .text_size(px(13.))
+                .text_color(palette.fg_muted)
+                .child("没有匹配的命令")
+                .into_any_element()]
+        } else {
+            state
+                .results
+                .iter()
+                .enumerate()
+                .filter_map(|(row_index, &command_index)| {
+                    let command = state.commands.get(command_index)?;
+                    let selected = row_index == state.selected;
+                    let name = command.name.clone();
+                    let path = command.path.clone();
+                    let shortcut = command.shortcut.map(str::to_string);
+                    let positions = command_palette::match_command(&query, command)
+                        .map(|m| m.name_positions)
+                        .unwrap_or_default();
+                    Some(
+                        div()
+                            .id(("palette-row", row_index))
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(14.))
+                            .py(px(6.))
+                            .cursor_pointer()
+                            .when(selected, |this| this.bg(palette.selected_bg))
+                            .hover(|style| style.bg(palette.hover_bg))
+                            .aria_label(format!("{name} {path}"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if let Some(state) = this.palette.as_mut() {
+                                    state.selected = row_index;
+                                }
+                                this.execute_palette_selected(window, cx);
+                            }))
+                            .test_support()
+                            .child(render_name(&name, &positions))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .text_right()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(palette.fg_muted)
+                                    .child(path),
+                            )
+                            .children(shortcut.map(|keys| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(palette.fg_secondary)
+                                    .font_family(crate::shell::mono_family())
+                                    .child(keys)
+                            }))
+                            .into_any_element(),
+                    )
+                })
+                .collect()
+        };
+
+        let clear_visible = !query.is_empty();
+        let input_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .h(px(36.))
+            .border_b(px(DIVIDER))
+            .border_color(palette.border)
+            .child(
+                svg()
+                    .path(IconName::Search.path())
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .text_color(palette.fg_muted),
+            )
+            .child(
+                Input::new(&state.input)
+                    .id("palette-input")
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .h(px(30.))
+                    .flex_1()
+                    .text_size(px(13.))
+                    .aria_label("命令面板输入"),
+            )
+            .when(clear_visible, |el| {
+                el.child(
+                    div()
+                        .id("palette-clear")
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_SM))
+                        .cursor_pointer()
+                        .aria_label("清空命令搜索")
+                        .hover(|style| style.bg(palette.hover_bg))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if let Some(input) =
+                                this.palette.as_ref().map(|state| state.input.clone())
+                            {
+                                input.update(cx, |state, cx| {
+                                    state.set_value("", window, cx)
+                                });
+                            }
+                        }))
+                        .test_support()
+                        .child(
+                            svg()
+                                .path(IconName::X.path())
+                                .size(px(11.))
+                                .text_color(palette.fg_muted),
+                        ),
+                )
+            });
+
+        let backdrop = div()
+            .id("palette-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(hsla(0., 0., 0., backdrop_alpha))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_command_palette(window, cx);
+            }));
+
+        div()
+            .id("palette-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .child(backdrop)
+            .child(
+                div()
+                    .absolute()
+                    .top(top)
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("palette-card")
+                            .w(card_width)
+                            .flex()
+                            .flex_col()
+                            .bg(palette.elevated)
+                            .border(px(DIVIDER))
+                            .border_color(palette.border)
+                            .rounded(px(RADIUS_LG))
+                            .overflow_hidden()
+                            .shadow_lg()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(input_row)
+                            .child(
+                                div()
+                                    .id("palette-results")
+                                    .flex()
+                                    .flex_col()
+                                    .max_h(px(400.))
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            )
+                            .child(
+                                div()
+                                    .px(px(12.))
+                                    .py(px(7.))
+                                    .border_t(px(DIVIDER))
+                                    .border_color(palette.border)
+                                    .text_center()
+                                    .text_size(px(11.))
+                                    .text_color(palette.fg_muted)
+                                    .child("↑↓ 选择 · Enter 执行 · Esc 关闭"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+
     fn render_quick_open(
         &self,
         palette: &'static theme::Palette,
@@ -7014,6 +7616,7 @@ impl Workbench {
         }
         self.mark_find_dirty();
         self.schedule_snapshot(cx);
+        self.note_doc_edited(doc_id, cx);
         cx.notify();
     }
 
@@ -7058,6 +7661,7 @@ impl Workbench {
         }
         self.mark_find_dirty();
         self.schedule_snapshot(cx);
+        self.note_doc_edited(doc_id, cx);
         cx.notify();
     }
 
@@ -7777,6 +8381,165 @@ impl Workbench {
         }
     }
 
+    // ---- 自动保存 ----
+
+    /// 文档发生修改：记录时间（延迟触发的判定基准）并排程延迟保存。
+    fn note_doc_edited(&mut self, doc_id: u64, cx: &mut Context<Self>) {
+        self.last_doc_edit.insert(doc_id, Instant::now());
+        self.schedule_auto_save(cx);
+    }
+
+    /// 排程延迟自动保存：停止输入 `auto_save_delay_ms` 毫秒后触发一次检查。
+    /// 已排程时跳过（到点检查后如有仍在输入的文档会再次排程）。
+    fn schedule_auto_save(&mut self, cx: &mut Context<Self>) {
+        let delay_ms = cx.global::<AppState>().settings.auto_save_delay_ms;
+        if delay_ms == 0 || self.auto_save_scheduled || self.restoring {
+            return;
+        }
+        let has_candidate = self.workspace.docs.iter().any(|doc| {
+            doc.dirty && doc.path.is_some() && self.last_doc_edit.contains_key(&doc.id)
+        });
+        if !has_candidate {
+            return;
+        }
+        self.auto_save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.auto_save_scheduled = false;
+                this.auto_save_tick(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 延迟保存到点：收集停止输入已超过延迟的有路径未保存文档，走保存检查流程；
+    /// 还有未到延迟的文档则继续排程。
+    fn auto_save_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delay_ms = cx.global::<AppState>().settings.auto_save_delay_ms;
+        if delay_ms == 0 {
+            return;
+        }
+        let delay = Duration::from_millis(delay_ms);
+        let now = Instant::now();
+        let mut due: Vec<(u64, PathBuf)> = Vec::new();
+        let mut pending = false;
+        for doc in &self.workspace.docs {
+            if !doc.dirty {
+                continue;
+            }
+            let Some(path) = doc.path.clone() else {
+                continue;
+            };
+            match self.last_doc_edit.get(&doc.id) {
+                Some(last) if auto_save::delay_elapsed(*last, delay, now) => {
+                    due.push((doc.id, path));
+                }
+                Some(_) => pending = true,
+                None => {}
+            }
+        }
+        if pending {
+            self.schedule_auto_save(cx);
+        }
+        if due.is_empty() {
+            return;
+        }
+        self.auto_save_write_docs(due, window, cx);
+    }
+
+    /// 窗口失焦 / 应用失活（含 ⌃⌥⇧Q 测试钩子）时的自动保存：
+    /// `auto_save_on_blur` 开启时保存本窗口全部有路径的未保存文档。
+    /// 多窗口下每个窗口只保存自己的文档；应用失活时各窗口的失焦回调都会触发。
+    fn auto_save_on_window_deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<AppState>().settings.auto_save_on_blur {
+            return;
+        }
+        if self.restoring {
+            return;
+        }
+        let due: Vec<(u64, PathBuf)> = self
+            .workspace
+            .docs
+            .iter()
+            .filter(|doc| doc.dirty)
+            .filter_map(|doc| doc.path.clone().map(|path| (doc.id, path)))
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        self.auto_save_write_docs(due, window, cx);
+    }
+
+    /// 自动保存的落盘路径：先在后台线程做可写检测与外部修改冲突检测
+    /// （磁盘内容 ≠ 保存态内容即冲突，判定口径与既有外部修改处理一致），
+    /// 通过后才走现有保存流程 `write_doc`（后台写盘、保存成功删快照、
+    /// 状态与菜单同步）。只读 / 文件消失只提示一次，不弹错误对话框；
+    /// 冲突静默跳过、保持未保存状态（外部修改本身已有提示）。
+    fn auto_save_write_docs(
+        &mut self,
+        due: Vec<(u64, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity();
+        cx.spawn_in(window, async move |_weak, cx| {
+            let checks = cx
+                .background_spawn(async move {
+                    due.into_iter()
+                        .map(|(id, path)| {
+                            let meta = std::fs::metadata(&path).ok();
+                            let disk =
+                                document::load_text_file(&path).ok().map(|loaded| loaded.text);
+                            (id, path, meta, disk)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for (id, path, meta, disk) in checks {
+                    let (title, dirty, conflict, unwritable) = {
+                        let Some(doc) = this.workspace.doc(id) else {
+                            continue;
+                        };
+                        if doc.path.as_deref() != Some(path.as_path()) {
+                            continue;
+                        }
+                        let unwritable = auto_save::unwritable(meta.as_ref());
+                        let conflict = disk
+                            .as_deref()
+                            .map(|disk| auto_save::disk_conflicts(&doc.saved_text, disk))
+                            .unwrap_or(false);
+                        (doc.title(), doc.dirty, conflict, unwritable)
+                    };
+                    if !auto_save::should_save(true, dirty, conflict, unwritable) {
+                        if conflict {
+                            log::info!(
+                                "自动保存跳过「{title}」：文件在磁盘上被外部修改（保持未保存状态）"
+                            );
+                        }
+                        if unwritable && !this.auto_save_warned.contains(&id) {
+                            this.auto_save_warned.insert(id);
+                            window.push_notification(
+                                Notification::warning(format!(
+                                    "自动保存跳过「{title}」：文件只读或已不存在"
+                                ))
+                                .title("自动保存"),
+                                cx,
+                            );
+                        }
+                        continue;
+                    }
+                    this.auto_save_warned.remove(&id);
+                    this.write_doc(id, None, AfterSave::None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn save_doc(
         &mut self,
         id: u64,
@@ -8149,12 +8912,15 @@ impl Workbench {
         if self.prefs.is_some() {
             return;
         }
-        // 关闭其他浮层，避免按键归属含糊（⌘, 不与快速打开 / 查找栏叠加）。
+        // 关闭其他浮层，避免按键归属含糊（⌘, 不与快速打开 / 查找栏 / 命令面板叠加）。
         if self.quick_open.is_some() {
             self.close_quick_open(window, cx);
         }
         if self.find.is_some() {
             self.close_find_bar(window, cx);
+        }
+        if self.palette.is_some() {
+            self.close_command_palette(window, cx);
         }
         self.tabs_dropdown = false;
 
@@ -8403,6 +9169,40 @@ impl Workbench {
 
     fn prefs_set_restore_session(&mut self, value: bool, cx: &mut Context<Self>) {
         cx.global_mut::<AppState>().settings.restore_session = value;
+        crate::settings::save(&cx.global::<AppState>().settings);
+        cx.notify();
+    }
+
+    /// 「停止输入后自动保存」开关：开 = 用当前步进器秒数（默认 2 秒）；
+    /// 关 = 0（保持既有行为）。
+    fn prefs_set_auto_save_delay_enabled(&mut self, value: bool, cx: &mut Context<Self>) {
+        let global = cx.global_mut::<AppState>();
+        let secs = if global.settings.auto_save_delay_ms == 0 {
+            2
+        } else {
+            (global.settings.auto_save_delay_ms / 1000).clamp(1, 60)
+        };
+        global.settings.auto_save_delay_ms = if value { secs * 1000 } else { 0 };
+        crate::settings::save(&global.settings);
+        cx.notify();
+    }
+
+    /// 自动保存延迟秒数步进器（1–60 秒）：仅在开关打开时可调。
+    fn prefs_step_auto_save_secs(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let global = cx.global_mut::<AppState>();
+        if global.settings.auto_save_delay_ms == 0 {
+            return;
+        }
+        let secs = (global.settings.auto_save_delay_ms / 1000) as isize;
+        let secs = (secs + delta).clamp(1, 60) as u64;
+        global.settings.auto_save_delay_ms = secs * 1000;
+        crate::settings::save(&global.settings);
+        cx.notify();
+    }
+
+    /// 「切换应用时自动保存」开关。
+    fn prefs_set_auto_save_blur(&mut self, value: bool, cx: &mut Context<Self>) {
+        cx.global_mut::<AppState>().settings.auto_save_on_blur = value;
         crate::settings::save(&cx.global::<AppState>().settings);
         cx.notify();
     }
@@ -8765,6 +9565,91 @@ impl Workbench {
             .on_change(cx.listener(|this, checked: &bool, _window, cx| {
                 this.prefs_set_restore_session(*checked, cx);
             }));
+
+        // 自动保存：延迟开关 + 秒数步进器（1–60 秒，默认 2 秒）与失焦开关。
+        let auto_save_ms = cx.global::<AppState>().settings.auto_save_delay_ms;
+        let auto_save_secs = if auto_save_ms == 0 {
+            2
+        } else {
+            auto_save_ms / 1000
+        };
+        let auto_save_step = |id: &'static str,
+                              glyph: &'static str,
+                              delta: isize,
+                              aria: &'static str,
+                              palette: &'static theme::Palette,
+                              cx: &mut Context<Self>| {
+            let enabled = cx.global::<AppState>().settings.auto_save_delay_ms > 0;
+            div()
+                .id(id)
+                .aria_label(aria)
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(palette.border)
+                .text_size(px(13.))
+                .text_color(if enabled {
+                    palette.fg_secondary
+                } else {
+                    palette.fg_faint
+                })
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.bg(palette.hover_bg).text_color(palette.fg))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.prefs_step_auto_save_secs(delta, cx);
+                        }))
+                })
+                .child(glyph)
+                .test_support()
+        };
+        let auto_save_delay_control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(Switch::new("prefs-auto-save-delay")
+                .checked(auto_save_ms > 0)
+                .on_change(cx.listener(|this, checked: &bool, _window, cx| {
+                    this.prefs_set_auto_save_delay_enabled(*checked, cx);
+                })))
+            .child(auto_save_step(
+                "prefs-auto-save-minus",
+                "−",
+                -1,
+                "减少自动保存秒数",
+                palette,
+                cx,
+            ))
+            .child(
+                div()
+                    .min_w(px(44.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(if auto_save_ms > 0 {
+                        palette.fg
+                    } else {
+                        palette.fg_muted
+                    })
+                    .child(format!("{auto_save_secs} 秒")),
+            )
+            .child(auto_save_step(
+                "prefs-auto-save-plus",
+                "+",
+                1,
+                "增加自动保存秒数",
+                palette,
+                cx,
+            ));
+        let auto_save_blur_switch = Switch::new("prefs-auto-save-blur")
+            .checked(cx.global::<AppState>().settings.auto_save_on_blur)
+            .on_change(cx.listener(|this, checked: &bool, _window, cx| {
+                this.prefs_set_auto_save_blur(*checked, cx);
+            }));
+
         let sidebar_switch = Switch::new("prefs-startup-sidebar")
             .checked(
                 self.sidebar_visible_override
@@ -8910,6 +9795,19 @@ impl Workbench {
                 "启动时显示侧边栏",
                 Some("只影响下次启动，不改变当前窗口；恢复会话时跟随上次退出的状态。"),
                 sidebar_switch.into_any_element(),
+            ))
+            .child(prefs_divider(palette))
+            .child(prefs_row(
+                palette,
+                "停止输入后自动保存",
+                Some("仅对已保存过的文件生效；停止输入所选秒数后自动写入磁盘。未命名文档不会弹出另存为对话框。"),
+                auto_save_delay_control.into_any_element(),
+            ))
+            .child(prefs_row(
+                palette,
+                "切换到其它应用时自动保存",
+                Some("仅对已保存过的文件生效；窗口失焦或应用切走时保存未保存的修改。"),
+                auto_save_blur_switch.into_any_element(),
             ))
             .child(prefs_divider(palette))
             .child(recent_section)
@@ -9864,6 +10762,16 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 this.open_quick_open(window, cx);
             }))
+            // 命令面板：任何焦点位置都能打开（未保存对话框打开时不抢焦点，见
+            // open_command_palette 开头的检查）。
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
+                this.open_command_palette(window, cx);
+            }))
+            // 自动保存「失焦保存」测试钩子（⌃⌥⇧Q，仅 TEST_HOOKS 下有绑定）：
+            // 与窗口失焦调用同一个处理函数。
+            .on_action(cx.listener(|this, _: &TriggerBlurAutoSave, window, cx| {
+                this.auto_save_on_window_deactivated(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SearchInFiles, window, cx| {
                 this.open_search_panel(window, cx);
             }))
@@ -10179,6 +11087,11 @@ impl Render for Workbench {
 
         if self.quick_open.is_some() {
             let overlay = self.render_quick_open(palette, cx);
+            root = root.child(overlay);
+        }
+
+        if self.palette.is_some() {
+            let overlay = self.render_command_palette(window, palette, cx);
             root = root.child(overlay);
         }
 
