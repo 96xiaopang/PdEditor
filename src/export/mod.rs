@@ -210,7 +210,8 @@ fn escape_html(text: &str) -> String {
 /// 主题的 `fonts` 覆盖（无自定义主题时与历史输出逐字节一致）。
 pub fn export_css(palette: &Palette) -> String {
     use crate::shell::{
-        markdown_family, markdown_scale, mono_family, theme_content_width, theme_line_height,
+        markdown_family_custom, markdown_scale, mono_family_custom, theme_content_width,
+        theme_line_height,
     };
 
     let surface = css_color(palette.surface);
@@ -232,8 +233,15 @@ pub fn export_css(palette: &Palette) -> String {
         r#"-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif"#;
     const MONO_STACK: &str =
         r#"Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace"#;
-    let prose_family = css_font_family(markdown_family(), PROSE_STACK);
-    let mono_family_css = css_font_family(mono_family(), MONO_STACK);
+    // 主题未指定字族时保持历史字体栈（逐字节一致）；指定时输出带引号的字族。
+    let prose_family = match markdown_family_custom() {
+        Some(family) => css_font_family(family, PROSE_STACK),
+        None => PROSE_STACK.to_string(),
+    };
+    let mono_family_css = match mono_family_custom() {
+        Some(family) => css_font_family(family, MONO_STACK),
+        None => MONO_STACK.to_string(),
+    };
 
     // 排版数值：随主题字号系数缩放（默认系数 1.0 时数值与历史输出一致）。
     let s = |value: f32| -> String {
@@ -401,12 +409,9 @@ figcaption {{ color: {secondary}; font-size: 13px; line-height: 18px; margin-top
     )
 }
 
-/// 导出 CSS 的字体族：主题字族带引号输出（含降级 monospace/sans-serif），
-/// 未指定主题字族时保持历史字体栈逐字节一致。
+/// 导出 CSS 的主题字族：带引号输出并按字体种类降级；含引号 / 反斜杠的
+/// 非法字族回退默认栈（调用方在主题未指定字族时直接用历史字体栈）。
 fn css_font_family(family: &str, default_stack: &str) -> String {
-    if family == ".SystemUIFont" {
-        return default_stack.to_string();
-    }
     if family.contains('"') || family.contains('\\') {
         return default_stack.to_string();
     }

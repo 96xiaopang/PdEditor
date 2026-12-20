@@ -61,6 +61,16 @@ pub fn markdown_family() -> &'static str {
     theme_fonts().markdown_family.unwrap_or_else(ui_family)
 }
 
+/// 主题覆盖的正文字族（未设置时 None）。
+pub fn markdown_family_custom() -> Option<&'static str> {
+    theme_fonts().markdown_family
+}
+
+/// 主题覆盖的等宽字族（未设置时 None）。
+pub fn mono_family_custom() -> Option<&'static str> {
+    theme_fonts().mono_family
+}
+
 /// 字体族是否已安装：解析结果与「必然缺失的字族」不同即视为已安装
 /// （与 `resolve_fonts` 的探测方式一致）。
 pub fn font_family_installed(cx: &gpui_kit::App, family: &str) -> bool {
